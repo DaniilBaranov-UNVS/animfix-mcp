@@ -49,7 +49,13 @@ Check the setup:
   `cascadeur_tracks`, `cascadeur_render`
 - Edit: `cascadeur_set_frame`, `cascadeur_keys`, `cascadeur_actions`, `cascadeur_action`,
   `cascadeur_undo`
-- Files: `cascadeur_fbx_import`, `cascadeur_fbx_export`, `cascadeur_save`
+- Files: `cascadeur_open`, `cascadeur_fbx_import`, `cascadeur_fbx_export`, `cascadeur_save`
+- Clip check: `clip_check` reads a clip from Cascadeur or any FBX/GLB and reports root motion
+  mode, foot sliding (with the movement speed that keeps feet planted), floor penetration, loop
+  seams, pops, hard foot impacts, jitter, rotation flips and stretching bones.
+- Export guard: `fbx_inspect`, `fbx_compare` (units, axes, fps, x100 scale, missing/renamed/leaf
+  bones, rest pose, motion), `fbx_convert` (Blender cleanup with UE/Unity presets, verified
+  against the source).
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 

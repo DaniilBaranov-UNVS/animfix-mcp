@@ -10,26 +10,28 @@ editing the clip itself in Cascadeur or Blender.
 - Generic access: run Python in Cascadeur, search the bundled API stubs and example commands.
 - Scene inspection: objects, tracks, per-frame global positions and rotations, viewport render.
 - Editing basics: keys insert/delete, menu actions (FixFoot, AutoPhysics, unbaking, cycles, ...).
-- FBX import/export, scene save.
+- FBX import/export, scene open/save.
+
+## Done (0.2)
+
+- Clip health check from Cascadeur or FBX (headless Blender): root motion mode, foot sliding
+  against the treadmill or the world, engine speed and play rate, floor penetration, loop seam,
+  pops, hard foot impacts, jitter, rotation flips, stretching bones.
+- Export guard: FBX header (units, axes, fps), skeleton and motion comparison, Blender cleanup
+  with UE/Unity presets and automatic verification.
 
 ## Next, by priority
 
-1. **Clip health check.** One report per clip, from Cascadeur or from any FBX via headless
-   Blender: root drift and root motion, loop seam pop, foot sliding and floor penetration,
-   jitter and noise, velocity pops, euler flips, frame rate. The same check runs before and
-   after every fix, so each fix is measured.
-2. **Export round-trip guard.** Skeleton audit and diff between the engine's FBX and ours
-   (x100 scale, leaf bones, extra or renamed bones, axes, root bone). Blender cleanup presets
-   for UE5 and Unity.
-3. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,
+1. **Render that frames the character** (camera on the rig, wait for the frame to update).
+2. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,
    remove drift.
-4. **Loops and phase.** Fix loop seams, start every locomotion cycle on the same foot, match
+3. **Loops and phase.** Fix loop seams, start every locomotion cycle on the same foot, match
    length and speed across a locomotion set.
-5. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
+4. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
    cycles with Cascadeur (pose blocking, AutoPosing, AutoPhysics); extend clip edges.
-6. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,
+5. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,
    in batch over a folder.
-7. **Transition clips.** Build a transition between the end pose of one clip and the start pose
+6. **Transition clips.** Build a transition between the end pose of one clip and the start pose
    of another.
 
 ## Out of scope here (engine side)

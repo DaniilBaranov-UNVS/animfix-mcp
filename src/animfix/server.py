@@ -9,7 +9,8 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from . import config
+from . import config, pipeline
+from .blender.runner import BlenderError
 from .cascadeur import api_docs
 from .cascadeur.actions import KNOWN_ACTIONS
 from .cascadeur.client import CascadeurClient, CascadeurError, log_tail
@@ -17,7 +18,7 @@ from .cascadeur.client import CascadeurClient, CascadeurError, log_tail
 GUIDE = (Path(__file__).with_name("GUIDE.md")).read_text(encoding="utf-8")
 
 mcp = FastMCP("animfix", instructions=GUIDE)
-_client = CascadeurClient()
+_client = CascadeurClient(timeout=90)
 
 
 def _call(function: str, **params):
@@ -155,7 +156,7 @@ def cascadeur_render(frame: int | None = None, width: int = 960, height: int = 5
     path = str(config.work_dir() / "renders" / f"frame_{frame if frame is not None else 'current'}.png")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _call("render_image", path=path, width=width, height=height, frame=frame)
-    if not _client.wait_for_file(path):
+    if not _client.wait_for_file(path, timeout=60):
         raise RuntimeError("Render did not finish; is Cascadeur's window minimized?")
     return Image(path=path)
 
@@ -223,9 +224,99 @@ def cascadeur_fbx_export(path: str, mode: str = "all", up_axis: str = "Y", binar
 
 
 @mcp.tool()
+def cascadeur_open(path: str) -> dict:
+    """Open a .casc scene in a new Cascadeur tab (it becomes the current scene)."""
+    return _call("open_scene", path=path)
+
+
+@mcp.tool()
 def cascadeur_save(path: str | None = None) -> dict:
     """Save the current scene (.casc). Without path, saves in place."""
     return _call("save_scene", path=path)
+
+
+# ---------------------------------------------------------------------------
+# Clip check and export guard
+# ---------------------------------------------------------------------------
+
+
+def _guard(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except (CascadeurError, BlenderError) as error:
+        raise RuntimeError(str(error)) from None
+
+
+@mcp.tool()
+def clip_check(
+    source: str = "cascadeur",
+    feet: list[str] | None = None,
+    loop: bool | None = None,
+    target_speed_cm_s: float | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    contact_height_cm: float = 3.0,
+    slide_tolerance_cm: float = 2.0,
+    floor_z_cm: float = 0.0,
+) -> dict:
+    """Health check of an animation clip. source: 'cascadeur' (open scene) or a path to FBX/GLB.
+
+    Reports root motion mode (in place / root motion / body travels without root), foot sliding
+    (against the treadmill speed for in-place clips, in the world otherwise), floor penetration,
+    loop seam, sudden jumps (pops), hard foot impacts, jitter, rotation flips and bones that change
+    length. For in-place clips it gives the movement speed at which feet stay planted; pass
+    target_speed_cm_s (the game's speed) to get the play rate that removes sliding.
+    Foot joints are detected by name; pass feet=[...] for creatures. Run it before and after
+    every fix and compare.
+    """
+    return _guard(
+        pipeline.clip_check,
+        source,
+        _client,
+        feet=feet,
+        loop=loop,
+        target_speed_cm_s=target_speed_cm_s,
+        start=start,
+        end=end,
+        contact_height_cm=contact_height_cm,
+        slide_tolerance_cm=slide_tolerance_cm,
+        floor_z_cm=floor_z_cm,
+    )
+
+
+@mcp.tool()
+def fbx_inspect(path: str, list_bones: bool = False) -> dict:
+    """What an FBX contains: units, axes and fps from the file header, frame range, bone count,
+    roots, leaf/end bones, non-deform bones, top node transforms (scale 0.01 etc.)."""
+    return _guard(pipeline.fbx_inspect, path, list_bones)
+
+
+@mcp.tool()
+def fbx_compare(reference: str, candidate: str, motion: bool = True) -> dict:
+    """Export guard: compare a candidate FBX with the reference (the engine's original export or
+    the last good one). Finds unit/axis/fps changes, x100 scale, missing/extra/renamed bones,
+    leaf bones, reparenting, rest pose changes, root node transform changes and, with motion=True,
+    how far each bone's animation moved. verdict: match | differs | broken."""
+    return _guard(pipeline.fbx_compare, reference, candidate, motion)
+
+
+@mcp.tool()
+def fbx_convert(
+    source: str,
+    output: str,
+    preset: str = "ue",
+    remove_bones: str | None = None,
+    rename: dict[str, str] | None = None,
+    only_deform: bool = False,
+    verify_against: str | None = None,
+) -> dict:
+    """Clean an FBX in headless Blender and re-export it for the engine, then verify it.
+
+    preset: ue | unity | generic. remove_bones: regex of leaf bones to delete (e.g. '_end$').
+    rename: {old: new} bone names. The result is compared with verify_against (default: source),
+    so a broken export is reported instead of reaching the engine.
+    """
+    return _guard(pipeline.fbx_convert, source, output, preset, remove_bones, rename, only_deform, verify_against)
 
 
 def main() -> None:

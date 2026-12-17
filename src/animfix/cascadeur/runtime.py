@@ -235,6 +235,38 @@ def sample(objects, start=None, end=None, step=1, rotations=False, prefer_types=
     return out
 
 
+def _parent_name(ds, obj):
+    bv = ds.behaviour_viewer()
+    basic = bv.get_behaviour_by_name(obj, "Basic")
+    if basic.is_null():
+        return None
+    parent = bv.get_behaviour_object(basic, "parent")
+    return None if parent.is_null() else ds.model_viewer().get_object_name(parent)
+
+
+def skeleton_sample(start=0, end=None, rotations=True, types=("Joint",)):
+    """World motion of every joint (cm, Y-up) with parent names, for a frame range."""
+    _, view, ds = _ctx()
+    dv = ds.data_viewer()
+    count = _frames(ds)
+    last = count - 1 if end is None else min(count - 1, int(end))
+    frames = list(range(max(0, int(start)), last + 1))
+    joints = {}
+    for obj, name, typ in _all_objects(ds):
+        if typ not in types:
+            continue
+        pos_ref = _transform_ref(ds, obj, "global_position")
+        if pos_ref is None:
+            continue
+        entry = {"parent": _parent_name(ds, obj), "p": [_vec(_read(dv, pos_ref, f)) for f in frames]}
+        if rotations:
+            rot_ref = _transform_ref(ds, obj, "global_rotation")
+            if rot_ref is not None:
+                entry["q"] = [_quat(_read(dv, rot_ref, f)) for f in frames]
+        joints[name] = entry
+    return {"fps": _fps(view), "frames": frames, "total_frames": count, "joints": joints}
+
+
 def tracks(pattern=None, limit=200):
     _, _, ds = _ctx()
     viewer = ds.layers_viewer()
@@ -339,6 +371,15 @@ def render_image(path, width=960, height=540, frame=None):
     params.width, params.height = int(width), int(height)
     app.get_tools_manager().get_tool("RenderToFile").take_image(view, params, path)
     return {"path": path, "queued": True}
+
+
+def open_scene(path):
+    """Open a .casc scene in a new tab; it becomes the current scene."""
+    if not os.path.isfile(path):
+        raise ValueError(f"Scene not found: {path}")
+    app = csc.app.get_application()
+    ok = app.get_data_source_manager().load_scene(path.replace("\\", "/"))
+    return {"loaded": bool(ok), "path": path}
 
 
 def save_scene(path=None):
