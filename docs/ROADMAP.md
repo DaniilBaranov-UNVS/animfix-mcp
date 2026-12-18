@@ -20,6 +20,12 @@ editing the clip itself in Cascadeur or Blender.
 - Export guard: FBX header (units, axes, fps), skeleton and motion comparison, Blender cleanup
   with UE/Unity presets and automatic verification.
 
+## Done (0.3)
+
+- Pose editing: rig controllers by track, selection of objects and frame intervals, moving
+  controllers with keys (eased or per frame), interpolation and IK/FK/GR per interval.
+- Handbook for the agent: rig model, keys, safe editing rules, built-in tools, recipes, API.
+
 ## Next, by priority
 
 1. **Render that frames the character** (camera on the rig, wait for the frame to update).

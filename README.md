@@ -47,8 +47,11 @@ Check the setup:
 - Generic: `cascadeur_python`, `cascadeur_api_search`, `cascadeur_api_class`
 - Inspect: `cascadeur_scene_info`, `cascadeur_find_objects`, `cascadeur_sample`,
   `cascadeur_tracks`, `cascadeur_render`
-- Edit: `cascadeur_set_frame`, `cascadeur_keys`, `cascadeur_actions`, `cascadeur_action`,
+- Edit: `cascadeur_controllers`, `cascadeur_select`, `cascadeur_move` (move rig controllers
+  with keys, eased or per frame), `cascadeur_interpolation` (interpolation and IK/FK/GR),
+  `cascadeur_set_frame`, `cascadeur_keys`, `cascadeur_actions`, `cascadeur_action`,
   `cascadeur_undo`
+- Knowledge: `cascadeur_handbook` (rig model, keys, safe editing, built-in tools, recipes, API)
 - Files: `cascadeur_open`, `cascadeur_fbx_import`, `cascadeur_fbx_export`, `cascadeur_save`
 - Clip check: `clip_check` reads a clip from Cascadeur or any FBX/GLB and reports root motion
   mode, foot sliding (with the movement speed that keeps feet planted), floor penetration, loop

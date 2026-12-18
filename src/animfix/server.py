@@ -179,6 +179,85 @@ def cascadeur_keys(tracks: list[str], frames: list[int], mode: str = "insert") -
 
 
 @mcp.tool()
+def cascadeur_controllers(pattern: str | None = None) -> dict:
+    """Rig Point controllers grouped by timeline track (Pelvis, Foot_L, Hand_R ...) with each
+    track's key frames. These are what you move; joints are solved from them."""
+    return _call("controllers", pattern=pattern)
+
+
+@mcp.tool()
+def cascadeur_select(
+    objects: list[str] | None = None,
+    tracks: list[str] | None = None,
+    start: int | None = None,
+    end: int | None = None,
+) -> dict:
+    """Select objects and a timeline interval (frames start..end on the tracks) so that
+    cascadeur_action works on them. Without tracks, the objects' tracks are used."""
+    return _call("select", objects=objects, tracks=tracks, start=start, end=end)
+
+
+@mcp.tool()
+def cascadeur_move(
+    targets: list[str],
+    frames: list[int] | None = None,
+    offset: list[float] | None = None,
+    falloff: int = 0,
+    per_frame: dict[str, list[float]] | None = None,
+    position: list[float] | None = None,
+) -> dict:
+    """Move rig controllers and key them. One undo step.
+
+    targets: track names (all points of the body part, e.g. 'Foot_L'), Point names, or joint
+    names (their MainPoint). Vectors are Cascadeur world cm, Y-up ([0, 10, 0] = 10 cm up).
+    Give one of: offset (+ frames, eased to 0 over `falloff` frames on both sides),
+    per_frame {frame: vector}, or position (absolute, one controller, + frames).
+    Read cascadeur_handbook('editing') first; measure with clip_check before and after.
+    """
+    return _call(
+        "move_points",
+        targets=targets,
+        frames=frames,
+        offset=offset,
+        falloff=falloff,
+        per_frame=per_frame,
+        position=position,
+    )
+
+
+@mcp.tool()
+def cascadeur_interpolation(
+    tracks: list[str] | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    interpolation: str | None = None,
+    ik_fk: str | None = None,
+) -> dict:
+    """Set interpolation (step|linear|bezier|low_amplitude_bezier|clamped|fixed) and/or IK/FK
+    mode (ik|fk|gr) on the key sections of tracks between start and end. Sections that did not
+    take the change are listed in `unchanged`."""
+    return _call("set_interpolation", tracks=tracks, start=start, end=end, interpolation=interpolation, ik_fk=ik_fk)
+
+
+HANDBOOK = (Path(__file__).with_name("HANDBOOK.md")).read_text(encoding="utf-8")
+
+
+@mcp.tool()
+def cascadeur_handbook(topic: str | None = None) -> str:
+    """How Cascadeur works and how to edit animation with these tools. Topics: rig, keys,
+    editing, selection, tools, workflows, api. Without a topic: the list of topics."""
+    sections = {}
+    for chunk in HANDBOOK.split("\n## ")[0:]:
+        name, _, body = chunk.lstrip("# ").partition("\n")
+        sections[name.strip()] = body.strip()
+    if not topic:
+        return "Topics: " + ", ".join(f"{k} ({v.splitlines()[0]})" for k, v in sections.items())
+    if topic not in sections:
+        raise ValueError(f"Unknown topic {topic!r}; one of {', '.join(sections)}")
+    return sections[topic]
+
+
+@mcp.tool()
 def cascadeur_actions() -> dict:
     """List known Cascadeur action ids for cascadeur_action."""
     return KNOWN_ACTIONS

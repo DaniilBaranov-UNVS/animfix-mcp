@@ -1,0 +1,100 @@
+## rig
+How a Cascadeur character is built (verified on the bundled samples, 2026.2).
+- Joints are the exported skeleton. You do not animate joints directly: they are solved from
+  Point controllers every frame.
+- Point controllers are what animators move. Names follow the joint: `foot_MainPoint_l`,
+  `toe_DirectionPoint_l`, `hand_AdditionalPoint_r`, `foot_Self0Point_l`. Their animated channel
+  is `Transform.global_position` (world cm, Y-up). They have no rotation: orientation comes from
+  Main + Direction + Additional points of the same body part.
+- Edges between points keep bone lengths. Box controllers (Box mode) carry rotation and are for
+  fingers and fine edits. Rigid bodies and Center of Mass are physics objects.
+- Timeline tracks group controllers by body part: Pelvis, Torso, Leg_L, Foot_L, Arm_R, Hand_R,
+  Head, Fingers_R ... `cascadeur_controllers` lists them with their key frames.
+- A creature or custom rig uses the same idea with other names; always list controllers first.
+
+## keys
+Keys, sections and interpolation.
+- Every track has its own keys. A section starts at a key (or a fixed frame) and holds the
+  interpolation to the next key plus IK/FK/GR mode.
+- Interpolation: step, linear, bezier, low_amplitude_bezier, clamped (clamped bezier, best for
+  contacts and fulcrums: no overshoot), fixed (every frame stores its own pose; edits do not
+  spread to neighbours; mocap and baked animation are fixed).
+- IK (default) keeps end points where they are and solves the chain. FK: children follow the
+  parent's rotation. GR: global rotation, arcs without parent influence.
+- `cascadeur_move` keys the affected tracks on every frame it touches. Inside a fixed interval
+  this only changes that frame; inside a bezier interval the curve to the neighbours changes too.
+- 1-frame sections may refuse an interpolation change; `cascadeur_interpolation` reports them in
+  `unchanged`.
+
+## editing
+How to change a pose safely (verified).
+1. Measure: `clip_check` and `cascadeur_sample` (joints or points). Note the frames.
+2. Move controllers, not joints: `cascadeur_move` with a track name (moves all its points
+   together), a point name, or a joint name (its MainPoint). Vectors are Cascadeur Y-up cm:
+   `[0, 10, 0]` is 10 cm up.
+3. Keep bone lengths in mind. A foot moved straight up gets closer to the knee, so the solver
+   moves the knee instead (the knee can flip in one frame and `clip_check` reports a pop).
+   Move a limb along an arc around its parent joint, or move the parent part too.
+4. Moving only the end part (Foot_L) keeps the pelvis in place. Moving the leg points too
+   (Leg_L) pulls the pelvis.
+5. Spread a change: `falloff` eases an offset over extra frames on both sides; `per_frame` gives
+   each frame its own vector (e.g. a lift computed from penetration depth).
+6. Measure again with the same window. Keep the edit only if the target issue is gone and no new
+   pops appeared. `cascadeur_undo` reverts one edit (each tool call is one undo step).
+7. Save a copy (`cascadeur_save` with a new path) before a long series of edits.
+
+## selection
+Menu actions work on the selected objects and the selected timeline interval.
+- `cascadeur_select(objects, tracks, start, end)` sets both. Without tracks, the tracks of the
+  objects are used; without objects, the object selection is kept.
+- Then `cascadeur_action(id)`, then measure. Actions return nothing and may fail silently: check
+  `cascadeur_log`.
+
+## tools
+Built-in tools reached through `cascadeur_action` (ids from `cascadeur_actions`).
+- Fulcrum Motion Cleaning (View.FixFoot): removes foot sliding and pops while a foot is planted,
+  on the whole clip or the selected interval.
+- AutoPhysics (AutoPhysicsTool.*): physically plausible center of mass motion. Turn it on, check
+  the ghost, then snap to it. Orange timeline = ballistic (no support), green = supported.
+- Animation unbaking (View.Animation unbaking ...): turns baked mocap into keys + interpolation,
+  in three steps: auto interpolation keys, adjust keys and interpolations, auto unlock.
+- Cycles (Timeline.Create cycle ...): regular, with position + rotation offset (walk/run), with
+  position offset only. Track stretching does not work inside cycles.
+- Mirror and Copier actions copy poses between sides or frames.
+- AutoPosing predicts the full body from a few controllers; it is a viewport mode and overwrites
+  poses made outside it, so do not mix it with direct point edits on the same keys.
+- Mocap Cleaning and the official MCP need Cascadeur 2026.3.
+
+## workflows
+Recipes; measure with `clip_check` after each step.
+- Foot sliding in a cycle: in-place clips use `feet.treadmill_speed_cm_s` as the game speed, or
+  play_rate_for_target. If the feet still slide against the treadmill, select the clip and run
+  Fulcrum Motion Cleaning, then make the contact sections clamped.
+- Foot through the floor: lift Foot_L/Foot_R per frame by the penetration depth with an ease
+  over 2-4 frames; check knees for pops; rotate the shin around the knee if the knee flips.
+- Loop seam: compare the first and last frame (`clip_check` loop), copy the first pose to the
+  last frame or create a cycle on the interval.
+- Jitter on fixed (mocap) tracks: unbake, or set the noisy interval to bezier/clamped between a
+  few keys.
+- Transition between two clips: key the end pose of A and the start pose of B, bezier or
+  clamped between them, AutoPhysics for the body, then check for pops.
+- Export: `cascadeur_fbx_export`, then `fbx_compare` with the engine's original FBX, then
+  `fbx_convert` if the engine needs the Blender cleanup.
+
+## api
+Script API patterns (for `cascadeur_python`).
+- `app, view, ds = _ctx()`; viewers: `ds.model_viewer()`, `ds.behaviour_viewer()`,
+  `ds.data_viewer()`, `ds.layers_viewer()`.
+- Read: `_transform_ref(ds, obj, "global_position")` + `_read(dv, ref, frame)`.
+- Write positions inside `_modify(ds, label, fn(model, updater))`: key the track with
+  `model.layers_editor().set_fixed_interpolation_or_key_if_need(track_id, frame, True)`, write
+  with `model.data_editor().set_data_value(ref, frame, numpy (3,1) float32)`, then
+  `updater.run_update({refs}, frame)` per frame and `updater.generate_update()` at the end.
+- Sections: `le.change_section(pos, track_id, fn(section))`, set
+  `section.interval.interpolation` / `section.interval.common.ik_fk`.
+- `ds.modify` (no solver update), `ds.modify_update` (solver update), `ds.modify_with_session`
+  (selection), `ds.modify_update_with_session` (both). Each call is one undo step.
+- Some members are properties, not methods (`layer.sections`, `layer.obj_ids`): use `_prop(x)`.
+- Read more: `cascadeur_api_search`, `cascadeur_api_class`; bundled scripts in
+  resources/scripts/python (reverse_animation, go_to_origin, export_inplace_animation,
+  keyframe_reduction) are good examples.

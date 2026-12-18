@@ -430,6 +430,256 @@ def keys_set(tracks_or_objects, frames, mode="insert"):
     }
 
 
+# ---------------------------------------------------------------------------
+# Rig controllers, selection and pose edits
+# ---------------------------------------------------------------------------
+
+_POINT_RX = re.compile(r"_(Main|Direction|Additional|Self\d*)Point")
+
+
+def _prop(value):
+    """Some csc members are properties in one build and methods in another."""
+    return value() if callable(value) else value
+
+
+def _layer_by_name(lv, ident):
+    for lid in lv.all_layer_ids():
+        if str(lid) == ident or lv.header(lid).name == ident:
+            return lid
+    return None
+
+
+def _track_of(lv, obj):
+    lid = lv.layer_id_by_obj_id_or_null(obj)
+    if lid is None or (hasattr(lid, "is_null") and lid.is_null()):
+        return None
+    return lid
+
+
+def _points(ds):
+    return [(o, n) for o, n, t in _all_objects(ds) if t == "Point"]
+
+
+def _targets(ds, idents):
+    """Resolve names to Point controllers: a Point name, a track name (all its points) or a joint
+    name (its MainPoint, e.g. foot_l -> foot_MainPoint_l)."""
+    lv = ds.layers_viewer()
+    points = _points(ds)
+    by_name = {n: o for o, n in points}
+    out = {}
+    for ident in idents:
+        if ident in by_name:
+            out[ident] = by_name[ident]
+            continue
+        lid = _layer_by_name(lv, ident)
+        if lid is not None:
+            owned = set(_prop(lv.layer(lid).obj_ids))
+            found = {n: o for o, n in points if o in owned}
+            if found:
+                out.update(found)
+                continue
+        base, _, side = ident.rpartition("_") if re.search(r"_[lr]$", ident) else (ident, "", "")
+        guess = f"{base}_MainPoint_{side}" if side else f"{ident}_MainPoint"
+        if guess in by_name:
+            out[guess] = by_name[guess]
+            continue
+        raise ValueError(f"{ident!r} is not a Point controller, a track with points or a joint with a MainPoint")
+    return out
+
+
+def controllers(pattern=None):
+    """Rig control points grouped by timeline track; these are what animators move."""
+    _, _, ds = _ctx()
+    lv = ds.layers_viewer()
+    rx = re.compile(pattern, re.IGNORECASE) if pattern else None
+    tracks_out = {}
+    for obj, name in _points(ds):
+        if rx and not rx.search(name):
+            continue
+        lid = _track_of(lv, obj)
+        track = lv.header(lid).name if lid is not None else "(no track)"
+        tracks_out.setdefault(track, []).append(name)
+    keys = {}
+    for lid in lv.all_layer_ids():
+        name = lv.header(lid).name
+        if name in tracks_out:
+            frames = list(lv.layer(lid).key_frame_indices())
+            keys[name] = frames if len(frames) <= 40 else {"count": len(frames), "first": frames[:20]}
+    return {"tracks": tracks_out, "keys": keys}
+
+
+def select(objects=None, tracks=None, start=None, end=None):
+    """Select objects in the viewport and a frame interval on the timeline (for menu actions)."""
+    _, _, ds = _ctx()
+    lv = ds.layers_viewer()
+    obj_ids = [_resolve(ds, ident)[0] for ident in objects or []]
+    layer_ids = [lid for lid in (_layer_by_name(lv, t) for t in tracks or []) if lid is not None]
+    if tracks and len(layer_ids) != len(tracks):
+        raise ValueError(f"Unknown track in {tracks}")
+    if not layer_ids:
+        for lid in (_track_of(lv, o) for o in obj_ids):
+            if lid is not None and all(str(lid) != str(x) for x in layer_ids):
+                layer_ids.append(lid)
+    if not layer_ids:
+        layer_ids = list(lv.all_layer_ids())
+    first = 0 if start is None else int(start)
+    last = _frames(ds) - 1 if end is None else int(end)
+
+    def apply(_model, _update, _scene, session):
+        if objects is not None:
+            ids = set(obj_ids)
+            session.take_selector().select(ids, obj_ids[0] if obj_ids else csc.model.ObjectId.null())
+        session.take_layers_selector().set_full_selection_by_parts(layer_ids, first, last)
+
+    ds.modify_with_session("animfix: select", apply)
+    return {"objects": len(obj_ids), "tracks": [lv.header(lid).name for lid in layer_ids], "frames": [first, last]}
+
+
+def _ramp(frames, falloff):
+    """Weight per frame: 1 on the given frames, cosine ease to 0 over `falloff` frames outside."""
+    core = sorted({int(f) for f in frames})
+    weights = {f: 1.0 for f in core}
+    if falloff > 0:
+        for f in core:
+            for d in range(1, falloff + 1):
+                w = 0.5 - 0.5 * math.cos(math.pi * (falloff + 1 - d) / (falloff + 1))
+                for g in (f - d, f + d):
+                    if g not in core:
+                        weights[g] = max(weights.get(g, 0.0), w)
+    return weights
+
+
+def move_points(targets, frames=None, offset=None, position=None, falloff=0, per_frame=None):
+    """Move Point controllers at frames and key them. Vectors are Cascadeur world cm (Y-up).
+
+    offset: one vector for all frames, eased to 0 over `falloff` extra frames on each side.
+    per_frame: {frame: vector} offsets, e.g. a different lift on every frame.
+    position: absolute point for a single controller.
+    """
+    import numpy as np
+
+    _, _, ds = _ctx()
+    if sum(x is not None for x in (offset, position, per_frame)) != 1:
+        raise ValueError("Pass exactly one of offset, position or per_frame")
+    if per_frame is not None:
+        per_frame = {int(f): [float(v) for v in vec] for f, vec in per_frame.items()}
+        frames, falloff = list(per_frame), 0
+    if not frames:
+        raise ValueError("No frames given")
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    points = _targets(ds, targets)
+    if position is not None and len(points) != 1:
+        raise ValueError("position needs exactly one controller; use offset for several")
+    total = _frames(ds)
+    weights = {f: w for f, w in _ramp(frames, int(falloff)).items() if 0 <= f < total}
+    refs, layers = {}, set()
+    for name, obj in points.items():
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is None:
+            raise ValueError(f"{name} has no global_position")
+        refs[name] = ref
+        lid = _track_of(lv, obj)
+        if lid is not None:
+            layers.add(lid)
+    before = {n: {f: _vec(_read(dv, r, f)) for f in weights} for n, r in refs.items()}
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        for frame in sorted(weights):
+            for lid in layers:
+                le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+        for frame, w in sorted(weights.items()):
+            for name, ref in refs.items():
+                old = before[name][frame]
+                if position is not None:
+                    new = [float(v) for v in position]
+                else:
+                    vec = per_frame[frame] if per_frame is not None else offset
+                    new = [old[i] + w * float(vec[i]) for i in range(3)]
+                de.set_data_value(ref, frame, np.array(new, dtype=np.float32).reshape(3, 1))
+            updater.run_update(set(refs.values()), frame)
+        updater.generate_update()
+
+    _modify(ds, "animfix: move controllers", apply)
+    dv = ds.data_viewer()
+    moved = {}
+    for name, ref in refs.items():
+        deltas = [
+            max(abs(a - b) for a, b in zip(_vec(_read(dv, ref, f)), before[name][f], strict=False)) for f in weights
+        ]
+        moved[name] = round(max(deltas), 2)
+    return {"frames": sorted(weights), "controllers": moved}
+
+
+_INTERP = {
+    "bezier": "BEZIER",
+    "low_amplitude_bezier": "LOW_AMPLITUDE_BEZIER",
+    "clamped": "CLAMPED_BEZIER",
+    "clamped_bezier": "CLAMPED_BEZIER",
+    "linear": "LINEAR",
+    "step": "STEP",
+    "fixed": "FIXED",
+}
+
+
+def set_interpolation(tracks=None, start=None, end=None, interpolation=None, ik_fk=None):
+    """Change interpolation and/or IK/FK/GR on every key section in [start, end] of the tracks."""
+    _, _, ds = _ctx()
+    lv = ds.layers_viewer()
+    if tracks:
+        ids = [_layer_by_name(lv, t) for t in tracks]
+        if any(i is None for i in ids):
+            raise ValueError(f"Unknown track in {tracks}")
+    else:
+        ids = list(lv.all_layer_ids())
+    first = 0 if start is None else int(start)
+    last = _frames(ds) - 1 if end is None else int(end)
+    interp = None
+    if interpolation:
+        key = _INTERP.get(interpolation.lower())
+        if key is None:
+            raise ValueError(f"interpolation must be one of {sorted(_INTERP)}")
+        interp = getattr(csc.layers.layer.Interpolation, key)
+    mode = getattr(csc.layers.layer.IkFk, ik_fk.upper()) if ik_fk else None
+    changed = {}
+
+    def apply(model, _update, _scene):
+        le = model.layers_editor()
+        for lid in ids:
+            layer = lv.layer(lid)
+            positions = sorted(p for p in _prop(layer.sections) if first <= p <= last)
+            if not positions or positions[0] > first:
+                positions.insert(0, layer.actual_section_pos(first))
+
+            def edit(section):
+                if interp is not None:
+                    section.interval.interpolation = interp
+                if mode is not None:
+                    section.interval.common.ik_fk = mode
+
+            for pos in positions:
+                le.change_section(pos, lid, edit)
+            changed[lv.header(lid).name] = positions
+
+    ds.modify("animfix: interpolation", apply)
+    lv = ds.layers_viewer()
+    result = {"interpolation": interpolation, "ik_fk": ik_fk, "tracks": {}}
+    for lid in ids:
+        name = lv.header(lid).name
+        sections = _prop(lv.layer(lid).sections)
+        kept = []
+        for pos in changed.get(name, []):
+            sec = sections.get(pos)
+            if sec is None:
+                continue
+            if (interp is not None and sec.interval.interpolation != interp) or (
+                mode is not None and sec.interval.common.ik_fk != mode
+            ):
+                kept.append(pos)
+        result["tracks"][name] = {"changed": len(changed.get(name, [])) - len(kept), "unchanged": kept}
+    return result
+
+
 def api_dir(path):
     """List attribute names of a dotted csc path, e.g. 'csc.layers.Editor'."""
     target = csc
