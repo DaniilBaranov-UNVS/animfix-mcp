@@ -20,7 +20,7 @@ def test_ramp_without_falloff():
 
 def test_handbook_topics():
     listing = server.cascadeur_handbook()
-    for topic in ("rig", "keys", "editing", "selection", "tools", "workflows", "api"):
+    for topic in ("rig", "keys", "editing", "render", "selection", "tools", "workflows", "engines", "api"):
         assert topic in listing
         assert server.cascadeur_handbook(topic)
 

@@ -32,6 +32,14 @@ editing the clip itself in Cascadeur or Blender.
 - Rotation of controllers around a joint, with a floor mode that picks the smallest rotation
   per frame and reports snaps and joint drift.
 
+## Done (0.5)
+
+- Project audit: clip check over a folder, per Unity clip range, ranked report.
+- Engine bridge: Unity FBX replacement with a guard and backup; Unreal list, export and import
+  through the headless editor.
+- Checks tuned on a real creature pack: thresholds follow body size, flying clips are not
+  checked for foot sliding, teleport pops are separated from snappy starts and stops.
+
 ## Next, by priority
 
 1. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,

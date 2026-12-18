@@ -286,7 +286,9 @@ def _contact_mask(p, low, in_place):
     return [m and r <= limit for m, r in zip(low, rel, strict=False)]
 
 
-def check_feet(clip, roles, mode, contact_height_cm=3.0, slide_tolerance_cm=2.0, floor_z=0.0, target_speed=None):
+def check_feet(
+    clip, roles, mode, contact_height_cm=3.0, slide_tolerance_cm=2.0, floor_z=0.0, target_speed=None, scale=1.0
+):
     """Contact spans per foot and how far each planted foot slides.
 
     Root motion / travelling clips: a planted foot must stay still in the world.
@@ -310,6 +312,9 @@ def check_feet(clip, roles, mode, contact_height_cm=3.0, slide_tolerance_cm=2.0,
         z = [v[2] for v in p]
         planted = _percentile(z, 0.05)
         low = [h <= planted + contact_height_cm for h in z]
+        if planted > floor_z + 30.0 * max(0.5, scale):  # never near the floor: flying, swimming, hanging
+            low = [False] * len(z)
+            out.setdefault("airborne", []).append(name)
         spans = []
         for s, e in _spans(_contact_mask(p, low, in_place)):
             s, e = _trim_span(p, s, e)
@@ -422,16 +427,34 @@ def _local(clip, roles, mode):
     if mode == "in_place" or not carrier:
         return {n: j["p"] for n, j in joints.items()}
     base = joints[carrier]["p"]
-    return {
-        n: [(v[0] - b[0], v[1] - b[1], v[2]) for v, b in zip(j["p"], base, strict=False)] for n, j in joints.items()
-    }
+    turns = [0.0] * len(base)
+    quats = joints[carrier].get("q")
+    if quats and len(quats) == len(base):  # a turning run: also undo the carrier's yaw
+        yaw = [math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2)) for q in quats]
+        turns = [y - yaw[0] for y in yaw]
+    out = {}
+    for n, j in joints.items():
+        rows = []
+        for v, b, t in zip(j["p"], base, turns, strict=False):
+            x, y = v[0] - b[0], v[1] - b[1]
+            c, sn = math.cos(-t), math.sin(-t)
+            rows.append((x * c - y * sn, x * sn + y * c, v[2]))
+        out[n] = rows
+    return out
 
 
-def check_loop(clip, roles, mode, loop=None):
+def check_loop(clip, roles, mode, loop=None, scale=1.0):
     count = len(clip["frames"])
     if count < 4:
         return {}, []
     local = _local(clip, roles, mode)
+    # Vertical travel (flying up, falling) must not count as a seam either: follow the joint that
+    # carries the body in all three axes.
+    for carrier in (roles.get("root"), roles.get("pelvis")):
+        track = local.get(carrier) if carrier else None
+        if track and _norm(_sub(track[-1], track[0])) > 5.0 * scale:
+            local = {n: [_sub(v, b) for v, b in zip(p, track, strict=False)] for n, p in local.items()}
+            break
     worst_joint, worst, worst_ratio = None, 0.0, 0.0
     excursion = 0.0
     for name, p in local.items():
@@ -458,7 +481,7 @@ def check_loop(clip, roles, mode, loop=None):
     }
     issues = []
     treat_as_loop = looks_like_loop if loop is None else loop
-    if treat_as_loop and worst > 1.0 and worst_ratio > 2.0:
+    if treat_as_loop and worst > 1.0 * scale and worst_ratio > 2.0:
         issues.append(
             {
                 "check": "loop",
@@ -483,9 +506,20 @@ def _leg_chain(clip, foot, up=3):
     return chain
 
 
-def check_pops(clip, roles, abs_threshold=4.0, ratio=6.0, window=6):
+def body_scale(clip, roles):
+    """Character size relative to a 170 cm human, so thresholds in cm fit a small creature too."""
+    first = [j["p"][0] for n, j in clip["joints"].items() if n in roles["_body"] and j.get("p")]
+    if len(first) < 2:
+        return 1.0
+    size = max(max(p[i] for p in first) - min(p[i] for p in first) for i in range(3))
+    return min(3.0, max(0.3, size / 170.0))
+
+
+def check_pops(clip, roles, abs_threshold=4.0, ratio=6.0, window=6, scale=1.0):
     joints, frames = clip["joints"], clip["frames"]
+    abs_threshold *= scale
     hits = []
+    abrupt = {}
     for name, joint in joints.items():
         if name not in roles["_body"]:
             continue
@@ -493,19 +527,32 @@ def check_pops(clip, roles, abs_threshold=4.0, ratio=6.0, window=6):
         n = len(p)
         if n < 5:
             continue
-        acc = [0.0] + [_norm(_sub(_sub(p[i + 1], p[i]), _sub(p[i], p[i - 1]))) for i in range(1, n - 1)] + [0.0]
+        zero = (0.0, 0.0, 0.0)
+        vec = [zero] + [_sub(_sub(p[i + 1], p[i]), _sub(p[i], p[i - 1])) for i in range(1, n - 1)] + [zero]
+        acc = [_norm(v) for v in vec]
         for i in range(1, n - 1):
             lo, hi = max(1, i - window), min(n - 1, i + window + 1)
             around = [acc[k] for k in range(lo, hi) if abs(k - i) > 1]
             base = median(around) if around else 0.0
-            if acc[i] > abs_threshold and acc[i] > ratio * max(base, 0.3):
+            if acc[i] > abs_threshold and acc[i] > ratio * max(base, 0.3 * scale):
+                # A teleport is a velocity spike that lasts one frame: two opposite accelerations
+                # in a row. A single spike is just a snappy start or stop (attacks, hits).
+                spike = any(
+                    acc[k] > 0.4 * acc[i]
+                    and sum(a * b for a, b in zip(vec[i], vec[k], strict=False)) < -0.5 * acc[i] * acc[k]
+                    for k in (i - 1, i + 1)
+                )
+                if not spike:
+                    if acc[i] > 2 * abs_threshold:
+                        abrupt.setdefault(i, []).append(name)
+                    continue
                 hits.append(
                     {
                         "joint": name,
                         "index": i,
                         "frame": frames[i],
                         "accel_cm_f2": _r(acc[i]),
-                        "x_normal": _r(acc[i] / max(base, 0.3), 1),
+                        "x_normal": _r(acc[i] / max(base, 0.3 * scale), 1),
                     }
                 )
     hits.sort(key=lambda h: -h["x_normal"])
@@ -543,13 +590,26 @@ def check_pops(clip, roles, abs_threshold=4.0, ratio=6.0, window=6):
                     "frames": [frame],
                 }
             )
-    return {"pop_count": len(hits), "top": hits[:10]}, issues
+    sharp = sorted(abrupt.items(), key=lambda item: -len(item[1]))[:3]
+    if sharp:
+        where = ", ".join(f"{frames[i]} ({len(names)} joints)" for i, names in sharp)
+        issues.append(
+            {
+                "check": "pops",
+                "severity": "warning",
+                "message": f"Abrupt start or stop at frame(s) {where}: fine for hits and snaps, "
+                "ease it if it reads as a glitch",
+                "frames": [frames[i] for i, _ in sharp],
+            }
+        )
+    return {"pop_count": len(hits), "abrupt_count": len(abrupt), "top": hits[:10]}, issues
 
 
 SG5 = (-3 / 35, 12 / 35, 17 / 35, 12 / 35, -3 / 35)
 
 
-def check_jitter(clip, roles, tolerance_cm=0.15):
+def check_jitter(clip, roles, tolerance_cm=0.15, scale=1.0):
+    tolerance_cm *= max(1.0, scale)  # below ~1.5 mm nothing is visible, however small the creature
     rows = []
     for name, joint in clip["joints"].items():
         if IGNORE_RX.search(name) or name not in roles["_body"]:
@@ -557,12 +617,22 @@ def check_jitter(clip, roles, tolerance_cm=0.15):
         p = joint["p"]
         if len(p) < 7:
             continue
-        residuals = []
+        vectors = []
         for i in range(2, len(p) - 2):
             smooth = [sum(c * p[i + k - 2][axis] for k, c in enumerate(SG5)) for axis in range(3)]
-            residuals.append(_norm(_sub(p[i], smooth)))
+            vectors.append(_sub(p[i], smooth))
+        residuals = [_norm(v) for v in vectors]
+        # Noise zigzags: the residual points the other way on the next frame. A fast but smooth
+        # move (a wing beat, a whip) keeps its direction for several frames and is not jitter.
+        flips = sum(
+            1 for a, b in zip(vectors, vectors[1:], strict=False) if sum(x * y for x, y in zip(a, b, strict=False)) < 0
+        )
+        zigzag = flips / max(1, len(vectors) - 1)
         # Median, not RMS: noise is on every frame, while a few kinks (contacts, key poses) are not jitter.
-        rows.append((name, median(residuals), max(residuals)))
+        # On a fast-moving part (a wing tip) small noise is invisible: compare with its speed.
+        speed = median(_norm(_sub(p[i], p[i - 1])) for i in range(1, len(p)))
+        level = median(residuals)
+        rows.append((name, level if zigzag > 0.6 and level > 0.05 * speed else 0.0, max(residuals)))
     rows.sort(key=lambda r: -r[1])
     noisy = [r for r in rows if r[1] > tolerance_cm]
     issues = []
@@ -670,10 +740,23 @@ def analyze(
     add("timing", check_timing(clip))
     add("root", check_root(clip, roles))
     mode = report["root"]["mode"]
-    add("feet", check_feet(clip, roles, mode, contact_height_cm, slide_tolerance_cm, floor_z_cm, target_speed_cm_s))
-    add("loop", check_loop(clip, roles, mode, loop))
-    add("pops", check_pops(clip, roles))
-    add("jitter", check_jitter(clip, roles, jitter_tolerance_cm))
+    add(
+        "feet",
+        check_feet(
+            clip,
+            roles,
+            mode,
+            contact_height_cm,
+            slide_tolerance_cm,
+            floor_z_cm,
+            target_speed_cm_s,
+            scale=body_scale(clip, roles),
+        ),
+    )
+    add("loop", check_loop(clip, roles, mode, loop, scale=body_scale(clip, roles)))
+    scale = body_scale(clip, roles)
+    add("pops", check_pops(clip, roles, scale=scale))
+    add("jitter", check_jitter(clip, roles, jitter_tolerance_cm, scale=scale))
     add("rotation", check_rotation_flips(clip, roles))
     add("bones", check_bone_stretch(clip, roles))
     order = {"problem": 0, "warning": 1, "info": 2}

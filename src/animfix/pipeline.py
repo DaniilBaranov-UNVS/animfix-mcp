@@ -164,3 +164,143 @@ def fbx_convert(
         reference, output, motion=True, ignore_bones=report["removed_bones"], rename=report["renamed"]
     )
     return report
+
+
+# ---------------------------------------------------------------------------
+# Project audit and engine bridge
+# ---------------------------------------------------------------------------
+
+ANIM_EXTENSIONS = (".fbx", ".glb", ".gltf")
+
+
+def slice_clip(clip: dict, first: int, last: int) -> dict:
+    """Frames first..last (indices into the take) of a sampled clip."""
+    first, last = max(0, int(first)), min(len(clip["frames"]) - 1, int(last))
+    joints = {}
+    for name, joint in clip["joints"].items():
+        part = dict(joint)
+        for key in ("p", "q"):
+            if joint.get(key):
+                part[key] = joint[key][first : last + 1]
+        joints[name] = part
+    return {**clip, "frames": clip["frames"][first : last + 1], "joints": joints}
+
+
+def _audit_one(path: str, options: dict) -> list[dict]:
+    from .engines import unity
+
+    try:
+        clip = file_clip(path)
+    except Exception as error:  # one broken file must not stop the audit
+        return [{"file": path, "error": str(error).strip().splitlines()[-1][:200]}]
+    if len(clip.get("frames", [])) < 3 or not clip.get("joints"):
+        return [{"file": path, "skipped": "no animation"}]
+    parts = unity.clips(path)
+    if not parts:
+        return [_audit_clip({"file": path}, clip, options)]
+    rows = []
+    for part in parts:
+        opts = {**options, "loop": part.get("loop")} if options.get("loop") is None else dict(options)
+        piece = slice_clip(clip, round(part["first"]), round(part["last"]))
+        rows.append(
+            _audit_clip({"file": path, "clip": part["name"], "range": [part["first"], part["last"]]}, piece, opts)
+        )
+    return rows
+
+
+def _audit_clip(row: dict, clip: dict, options: dict) -> dict:
+    frames = len(clip.get("frames", []))
+    if frames < 3:
+        return {**row, "skipped": "too short"}
+    try:
+        report = clip_mod.analyze(clip, **options)
+    except Exception as error:
+        return {**row, "error": str(error).strip().splitlines()[-1][:200]}
+    problems = [i for i in report["issues"] if i["severity"] == "problem"]
+    warnings = [i for i in report["issues"] if i["severity"] != "problem"]
+    slides = [v.get("worst_slide_cm", 0.0) for v in report.get("feet", {}).get("joints", {}).values()]
+    return {
+        **row,
+        "loop": report.get("loop", {}).get("looks_like_loop"),
+        "frames": frames,
+        "fps": report["timing"].get("fps"),
+        "mode": report["root"].get("mode"),
+        "problems": len(problems),
+        "warnings": len(warnings),
+        "worst_slide_cm": max(slides, default=0.0),
+        "checks": sorted({i["check"] for i in problems}),
+        "top": [i["message"][:140] for i in problems[:3]],
+    }
+
+
+def clips_audit(folder: str, pattern: str | None = None, limit: int = 60, workers: int = 4, **options) -> dict:
+    """Run the clip check over every animation file in a folder and rank the worst ones."""
+    import json
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import config
+
+    if not os.path.isdir(folder):
+        raise ValueError(f"Folder not found: {folder}")
+    rx = re.compile(pattern, re.IGNORECASE) if pattern else None
+    files = []
+    for base, _dirs, names in os.walk(folder):
+        for name in names:
+            full = os.path.join(base, name)
+            if name.lower().endswith(ANIM_EXTENSIONS) and (rx is None or rx.search(full)):
+                files.append(full)
+    files.sort()
+    total = len(files)
+    files = files[: max(1, int(limit))]
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+        rows = [row for group in pool.map(lambda f: _audit_one(f, dict(options)), files) for row in group]
+    checked = [r for r in rows if "problems" in r]
+    checked.sort(key=lambda r: (-r["problems"], -r["worst_slide_cm"], -r["warnings"]))
+    for row in rows:
+        row["file"] = os.path.relpath(row["file"], folder)
+    summary = {}
+    for row in checked:
+        for check in row["checks"]:
+            summary[check] = summary.get(check, 0) + 1
+    out_dir = config.work_dir() / "audits"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_path = out_dir / (re.sub(r"[^A-Za-z0-9]+", "_", os.path.abspath(folder)).strip("_")[-80:] + ".json")
+    result = {
+        "folder": folder,
+        "files_found": total,
+        "files_checked": len(files),
+        "clips_checked": len(checked),
+        "clean": sum(1 for r in checked if r["problems"] == 0),
+        "problem_clips_by_check": dict(sorted(summary.items(), key=lambda kv: -kv[1])),
+        "skipped": sum(1 for r in rows if "skipped" in r),
+        "errors": [r for r in rows if "error" in r][:10],
+        "worst": [r for r in checked if r["problems"]][:25],
+    }
+    report_path.write_text(json.dumps({**result, "all": rows}, indent=1), encoding="utf-8")
+    result["full_report"] = str(report_path)
+    return result
+
+
+def asset_replace(original: str, fixed: str, force: bool = False) -> dict:
+    """Put a fixed FBX in place of the project's file (Unity reimports it by itself).
+
+    The fixed file is compared with the original first; a `broken` verdict blocks the swap unless
+    force=True. The original is kept in the work folder so the swap can be reverted.
+    """
+    import shutil
+    import time
+
+    from . import config
+
+    if not os.path.isfile(original) or not os.path.isfile(fixed):
+        raise ValueError("Both original and fixed must be existing files")
+    check = fbx_compare(original, fixed, motion=False)
+    if check["verdict"] == "broken" and not force:
+        return {"replaced": False, "reason": "The fixed file would break the asset", "verification": check}
+    backup_dir = config.work_dir() / "backups" / time.strftime("%Y%m%d-%H%M%S")
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = backup_dir / os.path.basename(original)
+    shutil.copy2(original, backup)
+    shutil.copy2(fixed, original)
+    return {"replaced": True, "asset": original, "backup": str(backup), "verification": check}

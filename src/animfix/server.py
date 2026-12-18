@@ -14,6 +14,7 @@ from .blender.runner import BlenderError
 from .cascadeur import api_docs
 from .cascadeur.actions import KNOWN_ACTIONS
 from .cascadeur.client import CascadeurClient, CascadeurError, log_tail
+from .engines import unreal
 
 GUIDE = (Path(__file__).with_name("GUIDE.md")).read_text(encoding="utf-8")
 
@@ -444,6 +445,70 @@ def fbx_convert(
     so a broken export is reported instead of reaching the engine.
     """
     return _guard(pipeline.fbx_convert, source, output, preset, remove_bones, rename, only_deform, verify_against)
+
+
+# ---------------------------------------------------------------------------
+# Project audit and engine bridge
+# ---------------------------------------------------------------------------
+
+
+def _guard_engine(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except (CascadeurError, BlenderError, unreal.UnrealError, ValueError) as error:
+        raise RuntimeError(str(error)) from None
+
+
+@mcp.tool()
+def clips_audit(folder: str, pattern: str | None = None, limit: int = 60) -> dict:
+    """Check every animation file (FBX/GLB) in a folder and rank the worst clips.
+
+    For Unity projects the clip ranges from each model's .meta are used, so every named clip
+    inside a multi-clip FBX is checked on its own (with Unity's loop flag). pattern: regex on the
+    path. Returns counts per kind of problem and the 25 worst clips; the full table is saved to
+    full_report. For Unreal, export the clips first with unreal_export and audit that folder.
+    """
+    return _guard_engine(pipeline.clips_audit, folder, pattern, limit)
+
+
+@mcp.tool()
+def asset_replace(original: str, fixed: str, force: bool = False) -> dict:
+    """Put a fixed FBX in place of a project file (Unity reimports it by itself and keeps the
+    .meta with clip ranges). The fixed file is compared with the original first: a broken
+    skeleton, scale or units blocks the swap unless force=True. The original is saved to backup."""
+    return _guard_engine(pipeline.asset_replace, original, fixed, force)
+
+
+@mcp.tool()
+def unreal_animations(project: str, path: str = "/Game", pattern: str | None = None, limit: int = 100) -> dict:
+    """List AnimSequence assets of an Unreal project (folder or .uproject) with skeleton, length
+    and root motion flag. Runs the editor headless (20-60 s); the editor may stay open."""
+    return _guard_engine(unreal.list_animations, project, path, pattern, limit)
+
+
+@mcp.tool()
+def unreal_export(project: str, assets: list[str]) -> dict:
+    """Export AnimSequences (asset paths like /Game/Anims/Run) to FBX (skeleton + animation, no
+    mesh) in the work folder. Then clip_check / clips_audit the files or open them in Cascadeur."""
+    return _guard_engine(unreal.export_animations, project, assets)
+
+
+@mcp.tool()
+def unreal_import(
+    project: str,
+    file: str,
+    skeleton: str,
+    destination_path: str,
+    destination_name: str,
+    overwrite: bool = False,
+) -> dict:
+    """Import an FBX animation into an Unreal project on an existing skeleton (the skeleton path
+    comes from unreal_animations / unreal_export). By default it creates a new asset; pass
+    overwrite=True to replace an existing AnimSequence. The project must be closed in the editor.
+    Run fbx_compare against the original export first."""
+    return _guard_engine(
+        unreal.import_animation, project, file, skeleton, destination_path, destination_name, overwrite
+    )
 
 
 def main() -> None:

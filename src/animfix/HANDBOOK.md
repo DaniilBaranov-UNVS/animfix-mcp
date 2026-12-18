@@ -99,6 +99,22 @@ Recipes; measure with `clip_check` after each step.
 - Export: `cascadeur_fbx_export`, then `fbx_compare` with the engine's original FBX, then
   `fbx_convert` if the engine needs the Blender cleanup.
 
+## engines
+Getting clips out of the game project and back (verified on real Unity and Unreal projects).
+- Start with an audit: `clips_audit(folder)` ranks the worst clips. Fast actions give warnings
+  (abrupt start or stop), real defects are problems (teleport pops, loop seams, sliding, jitter).
+- Unity: animation lives in FBX files under Assets. One FBX often holds many clips of one take;
+  their frame ranges are in the .meta and the audit checks each clip separately. To fix a clip:
+  import the FBX into Cascadeur, edit only that frame range, export, `fbx_compare` with the
+  original, then `asset_replace` (keeps the .meta, saves a backup). Never change the frame
+  count of a multi-clip take: the ranges of the other clips would shift.
+- Unreal: `unreal_animations` lists AnimSequences, `unreal_export` writes FBX (no mesh; the
+  skeleton comes with the animation), `unreal_import` puts the fixed FBX back on the same
+  skeleton. Import to a new asset first (name_fixed), compare in the editor, then overwrite.
+  The project must be closed for import. Each call starts the editor headless: 10-60 s.
+- Engine units: Unreal exports cm, Z-up; Unity FBX may be in any unit. `clip_check` reports in
+  cm, Z-up either way.
+
 ## api
 Script API patterns (for `cascadeur_python`).
 - `app, view, ds = _ctx()`; viewers: `ds.model_viewer()`, `ds.behaviour_viewer()`,

@@ -62,6 +62,10 @@ Check the setup:
   bones, rest pose, motion), `fbx_convert` (Blender cleanup with UE/Unity presets, verified
   against the source).
 
+- Game projects: `clips_audit` (check a whole folder and rank the worst clips; reads Unity
+  `.meta` clip ranges), `asset_replace` (swap a fixed FBX into a Unity project with a guard and a
+  backup), `unreal_animations`, `unreal_export`, `unreal_import` (headless Unreal Editor).
+
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 ## Security

@@ -6,7 +6,7 @@ Rules:
 - Cascadeur units are centimetres, Y-up. Frames start at 0. Clip reports use Z-up.
 - Before writing cascadeur_python code, look the API up with cascadeur_api_search /
   cascadeur_api_class. Bundled example commands show working patterns.
-- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, api) before
+- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, engines, api) before
   the first edit in a session.
 - Pose edits: cascadeur_controllers -> cascadeur_move / cascadeur_rotate (controllers, not joints) ->
   cascadeur_interpolation. Custom code in cascadeur_python must use `_modify(ds, label, fn)` so
@@ -30,3 +30,8 @@ Round trip to the engine:
    (units, x100 scale, missing/renamed bones, motion changes) before importing to the engine.
 3. fbx_convert cleans an FBX in Blender (remove leaf bones, rename bones, presets ue/unity)
    and verifies the result against the source automatically.
+
+Game projects:
+- clips_audit(folder) finds the worst clips in a Unity Assets folder or a folder of exports.
+- Unity: fix the FBX, then asset_replace. Unreal: unreal_animations -> unreal_export -> fix ->
+  unreal_import (new asset first, project closed).
