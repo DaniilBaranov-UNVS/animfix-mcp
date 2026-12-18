@@ -355,9 +355,9 @@ def cascadeur_undo(steps: int = 1) -> dict:
     """
     import re
 
-    trivial = ("change frame", "select", "set current frame", "animfix: key boundaries")
+    trivial = ("change frame", "select", "set current frame", "key boundaries", "repair last frame", "trajectory")
     undone: list[str] = []
-    real = 0
+    real = repaired = pending_repairs = 0
     for _ in range(max(1, steps) * 8):
         if real >= max(1, steps):
             break
@@ -370,9 +370,17 @@ def cascadeur_undo(steps: int = 1) -> dict:
         match = re.search(r"'Undo' of command '(.*)'", rows[-1]) if rows else None
         name = match.group(1) if match else "?"
         undone.append(name)
-        if not any(word in name.lower() for word in trivial):
+        if name.startswith("animfix:"):
+            # Cascadeur's undo leaves the last frame of the clip as it was after the edit.
+            repaired += _call("undo_repair", label=name).get("repaired", 0)
+        if "repair last frame" in name:
+            pending_repairs += 1
+        elif not any(word in name.lower() for word in trivial):
             real += 1
-    return {"undone": undone, "edits_undone": real}
+            pending_repairs = 0
+    for _ in range(pending_repairs):  # a repair was undone with no edit before it: put it back
+        _call("call_action", action="Scene.Redo")
+    return {"undone": undone, "edits_undone": real, "last_frame_controllers_repaired": repaired}
 
 
 # ---------------------------------------------------------------------------
@@ -717,11 +725,47 @@ def cascadeur_rig(template: str | None = None) -> dict:
 
 
 @mcp.tool()
+def cascadeur_polish(
+    op: str,
+    targets: list[str],
+    start: int | None = None,
+    end: int | None = None,
+    amount: float = 1.0,
+    delay: float = 1.0,
+    relative_to: str | None = "auto",
+    loop: bool = False,
+    every_frame: bool = False,
+) -> dict:
+    """Polish the motion of some body parts on a rigged character, one undo step.
+
+    op: smooth (amount = passes, 1-3: removes shake, softens a pop) | amplify (amount = scale
+    of the arcs around their average, 1.1-1.4 reads as more energy, below 1 calms it down) |
+    overlap (delay in frames, 1-3: the part follows the body late, i.e. follow-through on arms,
+    head, tail, weapon). targets: track names ('Arm_L', 'Head'), Point or joint names.
+    The motion is measured from the pelvis by default, so body travel is untouched; feet that
+    must stay planted should not be targets. loop=True for cycles (wraps around the seam);
+    otherwise the edit eases in and out at the ends of the range. Check with clip_check after.
+    """
+    return _call(
+        "polish",
+        op=op,
+        targets=targets,
+        start=start,
+        end=end,
+        amount=amount,
+        delay=delay,
+        relative_to=relative_to,
+        loop=loop,
+        every_frame=every_frame,
+    )
+
+
+@mcp.tool()
 def cascadeur_batch(steps: list[dict]) -> list:
     """Run several Cascadeur operations in one round trip (every separate call waits 3-5 s for
     Cascadeur to become idle). steps: [{"call": name, "args": {...}}, ...] with the runtime
     names: set_frame, select, keys_set, move_points, rotate_points, set_interpolation,
-    copy_pose, mirror, travel, loop_close, call_action, sample, controllers, status.
+    copy_pose, mirror, polish, travel, loop_close, call_action, sample, controllers, status.
     Stops at the first failing step and says which one."""
     return _call("batch", steps=steps)
 

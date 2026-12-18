@@ -51,6 +51,7 @@ editing the clip itself in Cascadeur or Blender.
 - Before/after previews (contact sheet, mp4).
 - Rig from Quick Rigging templates for imported FBX.
 - One-call Unreal round trip and Level Sequence creation.
+- Polish tools (smooth, amplify, overlap) and an undo that repairs the last frame.
 - Batching, smarter undo, launch on a free port when a dead Cascadeur holds the default one.
 
 ## Next, by priority

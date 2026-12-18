@@ -62,6 +62,8 @@ Check the setup:
   bones, rest pose, motion), `fbx_convert` (Blender cleanup with UE/Unity presets, verified
   against the source).
 
+- Polish: `cascadeur_polish` smooths, amplifies or delays (follow-through) the motion of
+  chosen body parts on a rigged character.
 - Timeline and poses: `cascadeur_timeline` (insert, delete, retime, shift a cycle, restore),
   `cascadeur_pose` (copy, mirror), `cascadeur_batch` (many operations in one round trip).
 - Previews: `cascadeur_preview` renders a contact sheet and an mp4, and a side-by-side

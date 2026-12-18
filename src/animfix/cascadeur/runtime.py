@@ -132,6 +132,61 @@ def _read(dv, ref, frame):
         return dv.get_data_value(ref)
 
 
+def _last_frame_points(ds):
+    last = int(ds.layers_viewer().frames_count()) - 1
+    dv = ds.data_viewer()
+    out = {}
+    for obj, name in _points(ds):
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is not None:
+            out[name] = (ref, _vec(_read(dv, ref, last)))
+    return last, out
+
+
+def _stash_last_frame(ds, label):
+    """Cascadeur's undo does not bring back data on the last frame of the clip. Remember the
+    controllers there before each edit so undo_repair can put them back."""
+    try:
+        last, points = _last_frame_points(ds)
+    except Exception:
+        return
+    stack = getattr(csc, "_animfix_last_frames", None) or []
+    stack.append({"label": label, "last": last, "points": {n: v for n, (_ref, v) in points.items()}})
+    csc._animfix_last_frames = stack[-30:]
+
+
+def undo_repair(label):
+    """After Scene.Undo of an animfix edit: restore the last frame if the undo left it changed."""
+    import numpy as np
+
+    _, _, ds = _ctx()
+    stack = getattr(csc, "_animfix_last_frames", None) or []
+    index = next((i for i in range(len(stack) - 1, -1, -1) if stack[i]["label"] == label), None)
+    if index is None:
+        return {"repaired": 0, "note": "No record for this edit"}
+    entry = stack.pop(index)
+    last, current = _last_frame_points(ds)
+    if last != entry["last"]:
+        return {"repaired": 0, "note": "The clip length changed"}
+    todo = {
+        name: (ref, entry["points"][name])
+        for name, (ref, value) in current.items()
+        if name in entry["points"] and math.dist(value, entry["points"][name]) > 1e-3
+    }
+    if not todo:
+        return {"repaired": 0}
+
+    def apply(model, _update_editor, updater):
+        de = model.data_editor()
+        for ref, value in todo.values():
+            de.set_data_value(ref, last, np.array(value, dtype=np.float32).reshape(3, 1))
+        updater.run_update({ref for ref, _value in todo.values()}, last)
+        updater.generate_update()
+
+    ds.modify_update("animfix: repair last frame", apply)
+    return {"repaired": len(todo), "frame": last}
+
+
 def _modify(ds, label, callback):
     """Run an undoable edit and fail loudly if Cascadeur rejected it."""
     errors = []
@@ -143,6 +198,7 @@ def _modify(ds, label, callback):
             errors.append(f"{type(error).__name__}: {error}")
             raise
 
+    _stash_last_frame(ds, label)
     accepted = ds.modify_update(label, apply)
     if errors:
         raise RuntimeError(f"{label} failed: {errors[0]}")
@@ -817,6 +873,143 @@ def move_points(targets, frames=None, offset=None, position=None, falloff=0, per
     return {"frames": sorted(weights), "controllers": moved}
 
 
+# ---------------------------------------------------------------------------
+# Polish: smooth, amplify, overlap (work on Point controllers, relative to the body)
+# ---------------------------------------------------------------------------
+
+
+def _polish_series(op, points, reference=None, amount=1.0, delay=0.0, loop=False, ease=2):
+    """New positions for one controller over a frame range.
+
+    points / reference: [[x, y, z], ...] per frame; the edit is done on points - reference, so
+    the body's own travel and bounce are left alone.
+    smooth: binomial blur, `amount` passes (each pass looks one frame to each side).
+    amplify: scale the motion around its average by `amount` (1.2 = 20% bigger arcs).
+    overlap: play the motion `delay` frames later (follow-through); fractions are allowed.
+    Without loop the first and last `ease` frames blend back to the original, so the ends of
+    the range do not pop.
+    """
+    count = len(points)
+    if count < 3:
+        return [list(p) for p in points]
+    ref = reference or [[0.0, 0.0, 0.0]] * count
+    rel = [[points[f][i] - ref[f][i] for i in range(3)] for f in range(count)]
+    period = count - 1 if loop else count  # a loop repeats its first frame at the end
+
+    def at(series, index):
+        if loop:
+            return series[int(index) % period]
+        return series[min(max(int(index), 0), count - 1)]
+
+    if op == "smooth":
+        out = rel
+        for _ in range(max(1, int(round(amount)))):
+            out = [
+                [0.25 * at(out, f - 1)[i] + 0.5 * at(out, f)[i] + 0.25 * at(out, f + 1)[i] for i in range(3)]
+                for f in range(count)
+            ]
+    elif op == "amplify":
+        span = rel[:period]
+        mean = [sum(p[i] for p in span) / len(span) for i in range(3)]
+        out = [[mean[i] + (p[i] - mean[i]) * float(amount) for i in range(3)] for p in rel]
+    elif op == "overlap":
+        out = []
+        for f in range(count):
+            t = f - float(delay)
+            lo = math.floor(t)
+            frac = t - lo
+            a, b = at(rel, lo), at(rel, lo + 1)
+            out.append([a[i] + (b[i] - a[i]) * frac for i in range(3)])
+    else:
+        raise ValueError("op must be smooth, amplify or overlap")
+    if loop:
+        out[-1] = list(out[0])
+    result = []
+    for f in range(count):
+        weight = 1.0
+        if not loop and ease > 0:
+            edge = min(f, count - 1 - f)
+            if edge < ease:
+                weight = 0.5 - 0.5 * math.cos(math.pi * edge / float(ease))
+        result.append([ref[f][i] + rel[f][i] + (out[f][i] - rel[f][i]) * weight for i in range(3)])
+    return result
+
+
+def polish(op, targets, start=None, end=None, amount=1.0, delay=1.0, relative_to="auto", loop=False, every_frame=False):
+    """Smooth, amplify or delay the motion of controllers over start..end.
+
+    targets: Point names, track names or joint names (see controllers). relative_to: a Point
+    the motion is measured from ('auto' = the pelvis/hips/root MainPoint, None = world).
+    Only the existing keys of the tracks are rewritten (every_frame=True keys each frame).
+    """
+    import numpy as np
+
+    _, _, ds = _ctx()
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    total = _frames(ds)
+    first = 0 if start is None else max(0, int(start))
+    last = total - 1 if end is None else min(total - 1, int(end))
+    if last - first < 2:
+        raise ValueError("The range needs at least 3 frames")
+    points = _targets(ds, targets)
+    by_name = {n: o for o, n in _points(ds)}
+    ref_name = relative_to
+    if relative_to == "auto":
+        ref_name = next((n for n in by_name if re.search(r"(pelvis|hips|root).*MainPoint", n, re.I)), None)
+    frames = list(range(first, last + 1))
+    reference = None
+    if ref_name:
+        if ref_name not in by_name:
+            raise ValueError(f"No Point named {ref_name!r}")
+        ref_ref = _transform_ref(ds, by_name[ref_name], "global_position")
+        reference = [_vec(_read(dv, ref_ref, f)) for f in frames]
+        points.pop(ref_name, None)
+    if not points:
+        raise ValueError("Nothing to polish: the only target is the reference point")
+    refs, layers, keyed = {}, {}, set()
+    for name, obj in points.items():
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is None:
+            continue
+        refs[name] = ref
+        lid = _track_of(lv, obj)
+        if lid is not None:
+            layers[str(lid)] = lid
+            keyed.update(k for k in lv.layer(lid).key_frame_indices() if first <= k <= last)
+    edit = frames if every_frame else sorted(keyed)
+    if len(edit) < 3:
+        raise ValueError("Fewer than 3 keys in the range: pass every_frame=True or key the range first")
+    plan, changed = {}, {}
+    for name, ref in refs.items():
+        series = [_vec(_read(dv, ref, f)) for f in frames]
+        new = _polish_series(op, series, reference, amount=amount, delay=delay, loop=loop)
+        plan[name] = {f: new[f - first] for f in edit}
+        changed[name] = round(max(math.dist(new[f - first], series[f - first]) for f in edit), 2)
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        if every_frame:
+            for frame in edit:
+                for lid in layers.values():
+                    le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+        for frame in edit:
+            for name, ref in refs.items():
+                de.set_data_value(ref, frame, np.array(plan[name][frame], dtype=np.float32).reshape(3, 1))
+            updater.run_update(set(refs.values()), frame)
+        updater.generate_update()
+
+    _modify(ds, f"animfix: {op}", apply)
+    top = dict(sorted(changed.items(), key=lambda kv: -kv[1])[:8])
+    return {
+        "op": op,
+        "frames": [first, last],
+        "keys_edited": len(edit),
+        "controllers": len(refs),
+        "relative_to": ref_name,
+        "largest_change_cm": top,
+    }
+
+
 def travel(cm_per_frame, direction="add", start=None, end=None):
     """Slide the whole character along the ground linearly in time (all Point controllers).
 
@@ -1283,6 +1476,8 @@ def mirror(start=None, end=None, tracks=None):
     _forward, side = _facing(joints)
     hips = [p for n, p in joints.items() if re.search(r"thigh|upleg|hip", n, re.I)]
     centre = [sum(p[i] for p in hips) / len(hips) for i in range(3)] if hips else [0.0, 0.0, 0.0]
+    # The tool ignores a tilted plane: snap the normal to the nearest world axis.
+    side = [1.0, 0.0, 0.0] if abs(side[0]) >= abs(side[2]) else [0.0, 0.0, 1.0]
     core.set_plane(csc.math.Plane([float(v) for v in side], [float(v) for v in centre]))
     if first == last:
         core.mirror_frame(ids)

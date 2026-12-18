@@ -51,6 +51,33 @@ How to change a pose safely (verified).
    pops appeared. `cascadeur_undo` reverts one edit (each tool call is one undo step).
 8. Save a copy (`cascadeur_save` with a new path) before a long series of edits.
 
+## polish
+The usual job: a rigged character, a clip that works, make it look better.
+1. `clip_check` and `cascadeur_preview('before')`. Find what reads badly: stiff arms, dead
+   head or tail, a pop, shake, weak anticipation.
+2. `cascadeur_polish` on the tracks that need it (verified on the Dracorex walk sample):
+   - amplify 1.1-1.4: bigger arcs, more energy. 1.3 on Tail+Head grew the head arc from
+     12x17 to 14x21 cm and the legs moved less than 1 cm.
+   - overlap 1-3 frames: the part follows the body late (arms, head, tail, weapon, cloth).
+   - smooth 1-3 passes: removes shake and softens pops. It also flattens accents, so keep it
+     off hits and contacts.
+   - loop=True on cycles keeps the seam closed (measured 0.06-0.08 cm after the edit).
+   - Only existing keys are rewritten, so the clip keeps its key layout; every_frame=True
+     keys each frame of the range (for baked or mocap clips).
+   - The motion is measured from the pelvis: do not target planted feet or the pelvis itself.
+3. Single accents by hand: `cascadeur_move` / `cascadeur_rotate` with falloff on a few frames
+   (push a hit pose further, drop the hips before a jump, tilt the head into a turn).
+4. Timing: `cascadeur_timeline` retime to make a hit faster and its recovery slower.
+5. `clip_check` again (feet, seam, pops must not get worse), `cascadeur_preview('after',
+   compare_with='before')` to show it. One `cascadeur_undo` removes one polish step exactly.
+- Several polish steps fit in one `cascadeur_batch` call.
+- Subtle changes (under about 10 cm) are hard to see on a contact sheet: judge them by the
+  side-by-side mp4 and by numbers from `cascadeur_sample`.
+- Mirroring one frame keys it, so the neighbouring in-betweens change too; mirror a whole
+  interval for a mirrored clip.
+- Cascadeur's undo does not restore the last frame of the clip; `cascadeur_undo` repairs it
+  for animfix edits. After a manual Ctrl+Z of an animfix edit check the last frame.
+
 ## timeline
 `cascadeur_timeline` and `cascadeur_pose` (verified on the Dracorex walk sample).
 - insert / delete / retime move the keys of all tracks; key poses stay exact, in-betweens are
@@ -140,8 +167,9 @@ Walk and run cycles for the main character (verified on the Dracorex walk sample
   Verified on a Mixamo clip exported from Unreal: tracks Pelvis, Torso, Head, Leg, Foot, Arm,
   Hand appear and the 28 frames stay. Cascadeur warns that some local rotations changed
   slightly after rigging; compare with the reference (`fbx_compare`) before sending back.
-- One export right after rigging hung Cascadeur in testing: save the scene first
-  (`cascadeur_save`), then export.
+- Rigging is not the main path: characters normally arrive rigged. `cascadeur_rig` was run by
+  hand once and is not verified as a tool. One export right after rigging hung Cascadeur:
+  save the scene first (`cascadeur_save`), then export.
 
 ## engines
 Getting clips out of the game project and back (verified on real Unity and Unreal projects).

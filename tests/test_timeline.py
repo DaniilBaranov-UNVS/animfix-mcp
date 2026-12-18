@@ -68,3 +68,44 @@ def test_preview_compare_needs_existing_previews(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMFIX_FFMPEG", "ffmpeg")
     with pytest.raises(ValueError, match="No preview named"):
         pipeline.preview_compare("before", "after")
+
+
+def _wave(count=21, amplitude=10.0):
+    import math
+
+    return [[amplitude * math.sin(2 * math.pi * f / (count - 1)), 100.0, 0.0] for f in range(count)]
+
+
+def test_polish_smooth_removes_a_spike_and_keeps_the_ends():
+    points = [[0.0, 100.0, 0.0] for _ in range(11)]
+    points[5] = [8.0, 100.0, 0.0]
+    out = runtime._polish_series("smooth", points, amount=1)
+    assert out[5][0] == pytest.approx(4.0) and out[4][0] == pytest.approx(2.0)
+    assert out[0] == points[0] and out[-1] == points[-1]
+
+
+def test_polish_amplify_scales_arcs_around_their_average():
+    points = _wave()
+    out = runtime._polish_series("amplify", points, amount=1.5, loop=True)
+    assert out[5][0] == pytest.approx(points[5][0] * 1.5)
+    assert out[5][1] == pytest.approx(100.0)
+    assert out[-1] == pytest.approx(out[0])
+
+
+def test_polish_overlap_delays_the_motion_in_a_loop():
+    points = _wave()
+    out = runtime._polish_series("overlap", points, delay=2, loop=True)
+    assert out[7][0] == pytest.approx(points[5][0])
+    assert out[1][0] == pytest.approx(points[19][0])  # wraps around the seam
+
+
+def test_polish_works_relative_to_the_body():
+    body = [[3.0 * f, 0.0, 0.0] for f in range(21)]  # the body travels
+    points = [[b[0] + w[0], w[1], 0.0] for b, w in zip(body, _wave(), strict=True)]
+    out = runtime._polish_series("amplify", points, reference=body, amount=2.0, loop=True)
+    assert out[5][0] - body[5][0] == pytest.approx(2.0 * (points[5][0] - body[5][0]))
+
+
+def test_polish_rejects_unknown_op():
+    with pytest.raises(ValueError):
+        runtime._polish_series("wiggle", _wave())

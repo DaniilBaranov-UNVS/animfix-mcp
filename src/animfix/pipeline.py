@@ -516,6 +516,20 @@ def _run_ffmpeg(args: list[str]) -> None:
         raise ValueError(f"ffmpeg failed: {proc.stderr.strip()[-400:]}")
 
 
+def _label(text: str, frames: list[int]) -> str:
+    """ffmpeg drawtext filter writing `text` and the clip frame number on every picture."""
+    font = os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", "arial.ttf").replace("\\", "/")
+    if not os.path.exists(font):
+        return "null"
+    first = frames[0]
+    step = frames[1] - frames[0] if len(frames) > 1 else 1
+    font = font.replace(":", "\\:")
+    return (
+        f"drawtext=fontfile='{font}':text='{text} %{{eif\\:n*{step}+{first}\\:d}}':x=8:y=8:fontsize=26:"
+        "fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=5"
+    )
+
+
 def preview_render(
     client: CascadeurClient,
     label: str,
@@ -552,7 +566,7 @@ def preview_render(
         frame=(first + last) // 2,
         view=view,
         focus=focus,
-        margin=1.3,
+        margin=1.12,
         aspect=width / height,
         clean=clean,
     )
@@ -579,7 +593,19 @@ def preview_render(
         rows = -(-len(frames) // columns)
         pattern = str(folder / "f_%04d.png")
         sheet = str(folder / "sheet.jpg")
-        _run_ffmpeg(["-i", pattern, "-vf", f"scale=320:-1,tile={columns}x{rows}", "-frames:v", "1", "-q:v", "4", sheet])
+        _run_ffmpeg(
+            [
+                "-i",
+                pattern,
+                "-vf",
+                f"{_label('f', frames)},scale=320:-1,tile={columns}x{rows}",
+                "-frames:v",
+                "1",
+                "-q:v",
+                "4",
+                sheet,
+            ]
+        )
         video = str(folder / "clip.mp4")
         _run_ffmpeg(
             [
@@ -628,7 +654,8 @@ def preview_compare(before: str, after: str) -> dict:
         [
             *inputs,
             "-filter_complex",
-            "[0:v][1:v]hstack=inputs=2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            f"[0:v]{_label(before, info_a['frames'])}[l];[1:v]{_label(after, info_b['frames'])}[r];"
+            "[l][r]hstack=inputs=2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-pix_fmt",
             "yuv420p",
             video,
@@ -637,12 +664,18 @@ def preview_compare(before: str, after: str) -> dict:
     columns = min(8, count)
     every = max(1, -(-count // columns))
     sheet = str(base / f"{before}_vs_{after}.jpg")
-    pick = f"select='not(mod(n\\,{every}))',scale=240:-1,tile={columns}x1"
+    columns = min(6, columns)
+    every = max(1, -(-count // columns))
+
+    def pick(name: str, frames: list[int]) -> str:
+        return f"{_label(name, frames)},select='not(mod(n\\,{every}))',scale=360:-1,tile={columns}x1"
+
     _run_ffmpeg(
         [
             *inputs,
             "-filter_complex",
-            f"[0:v]{pick}[top];[1:v]{pick}[bottom];[top][bottom]vstack=inputs=2",
+            f"[0:v]{pick(before, info_a['frames'])}[top];[1:v]{pick(after, info_b['frames'])}[bottom];"
+            "[top][bottom]vstack=inputs=2",
             "-frames:v",
             "1",
             "-q:v",

@@ -6,7 +6,7 @@ Rules:
 - Cascadeur units are centimetres, Y-up. Frames start at 0. Clip reports use Z-up.
 - Before writing cascadeur_python code, look the API up with cascadeur_api_search /
   cascadeur_api_class. Bundled example commands show working patterns.
-- Read cascadeur_handbook (topics: rig, keys, editing, timeline, render, selection, tools, workflows, locomotion, engines,
+- Read cascadeur_handbook (topics: rig, keys, editing, polish, timeline, render, selection, tools, workflows, locomotion, engines,
   cinematics, speed, api) before
   the first edit in a session.
 - Pose edits: cascadeur_controllers -> cascadeur_move / cascadeur_rotate (controllers, not joints) ->
@@ -48,3 +48,5 @@ Game projects:
   unreal_send (export + compare + import). unreal_sequence builds a Level Sequence for a shot.
 - Show the result: cascadeur_preview('before'), edit, cascadeur_preview('after',
   compare_with='before') gives a side-by-side video and a contact sheet.
+- Polish (the usual request: livelier, smoother, more dynamic): read handbook topic `polish`;
+  cascadeur_polish amplify / overlap / smooth on tracks, then measure and preview.
