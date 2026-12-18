@@ -108,8 +108,124 @@ def do_import():
     return {"imported": paths, "count": len(paths)}
 
 
+TIME_UNIT = getattr(unreal, "MovieSceneTimeUnit", None) or getattr(unreal, "SequenceTimeUnit", None)
+
+
+def _frame(value):
+    return unreal.FrameNumber(int(value))
+
+
+def _key_transform(binding, keys, fps):
+    """keys: [{frame, location [x, y, z] cm, rotation [roll, pitch, yaw] deg}]"""
+    track = binding.add_track(unreal.MovieScene3DTransformTrack)
+    section = track.add_section()
+    section.set_range(0, 1)
+    section.set_end_frame_bounded(False)
+    section.set_start_frame_bounded(False)
+    channels = section.get_all_channels()
+    for key in keys:
+        values = list(key["location"]) + list(key["rotation"])
+        for index, value in enumerate(values):
+            channels[index].add_key(
+                _frame(key["frame"]), float(value), 0.0, TIME_UNIT.DISPLAY_RATE, unreal.MovieSceneKeyInterpolation.AUTO
+            )
+
+
+def do_sequence():
+    """Build a Level Sequence: one character playing clips back to back, one keyed camera."""
+    fps = int(request.get("fps") or 30)
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    path, name = request["destination_path"], request["destination_name"]
+    full = f"{path}/{name}"
+    if unreal.EditorAssetLibrary.does_asset_exist(full):
+        if not request.get("overwrite"):
+            raise RuntimeError(f"{full} already exists (pass overwrite=True)")
+        unreal.EditorAssetLibrary.delete_asset(full)
+    sequence = tools.create_asset(name, path, unreal.LevelSequence, unreal.LevelSequenceFactoryNew())
+    sequence.set_display_rate(unreal.FrameRate(fps, 1))
+    cursor, clips = 0, []
+    for actor in request.get("actors", []):
+        mesh = unreal.load_asset(actor["mesh"])
+        if mesh is None:
+            raise RuntimeError(f"Skeletal mesh not found: {actor['mesh']}")
+        binding = sequence.add_spawnable_from_class(unreal.SkeletalMeshActor)
+        binding.set_display_name(actor.get("name") or "Character")
+        template = binding.get_object_template()
+        template.skeletal_mesh_component.set_skeletal_mesh_asset(mesh)
+        track = binding.add_track(unreal.MovieSceneSkeletalAnimationTrack)
+        start = int(actor.get("start", 0))
+        for clip in actor["animations"]:
+            anim = unreal.load_asset(clip if isinstance(clip, str) else clip["asset"])
+            if anim is None:
+                raise RuntimeError(f"Animation not found: {clip}")
+            length = int(round(anim.get_play_length() * fps))
+            section = track.add_section()
+            params = section.get_editor_property("params")
+            params.set_editor_property("animation", anim)
+            section.set_editor_property("params", params)
+            section.set_range(start, start + length)
+            clips.append({"animation": anim.get_path_name(), "frames": [start, start + length]})
+            start += length
+        cursor = max(cursor, start)
+        if actor.get("transform"):
+            _key_transform(binding, actor["transform"], fps)
+    end = int(request.get("length") or cursor or fps * 3)
+    camera_keys = request.get("camera")
+    focal_set = False
+    if camera_keys:
+        camera = sequence.add_spawnable_from_class(unreal.CineCameraActor)
+        camera.set_display_name("ShotCamera")
+        _key_transform(camera, camera_keys, fps)
+        focal = request.get("focal_length")
+        if focal:
+            template = camera.get_object_template()
+            component = template.get_cine_camera_component() or template.get_component_by_class(
+                unreal.CineCameraComponent
+            )
+            if component is not None:
+                component.set_editor_property("current_focal_length", float(focal))
+                focal_set = True
+        cut_track = sequence.add_track(unreal.MovieSceneCameraCutTrack)
+        cut = cut_track.add_section()
+        cut.set_range(0, end)
+        cut.set_camera_binding_id(sequence.get_binding_id(camera))
+    sequence.set_playback_start(0)
+    sequence.set_playback_end(end)
+    unreal.EditorAssetLibrary.save_asset(full, only_if_is_dirty=False)
+    return {
+        "sequence": full,
+        "frames": end,
+        "fps": fps,
+        "clips": clips,
+        "camera_keys": len(camera_keys or []),
+        "focal_length_set": focal_set,
+    }
+
+
+def do_meshes():
+    """Skeletal meshes that use a skeleton (to pick the character for a sequence)."""
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    flt = unreal.ARFilter(
+        class_paths=[unreal.TopLevelAssetPath("/Script/Engine", "SkeletalMesh")],
+        package_paths=[request.get("path") or "/Game"],
+        recursive_paths=True,
+    )
+    needle = (request.get("skeleton") or "").lower()
+    rows = []
+    for data in registry.get_assets(flt):
+        skeleton = tag(data, "Skeleton") or ""
+        if needle and needle not in skeleton.lower():
+            continue
+        rows.append({"asset": str(data.package_name), "skeleton": skeleton})
+    return {"count": len(rows), "meshes": rows[:100]}
+
+
 try:
-    result.update({"list": do_list, "export": do_export, "import": do_import}[request["command"]]())
+    result.update(
+        {"list": do_list, "export": do_export, "import": do_import, "sequence": do_sequence, "meshes": do_meshes}[
+            request["command"]
+        ]()
+    )
     result["ok"] = True
 except Exception as error:  # the commandlet swallows tracebacks; put them in the result
     import traceback

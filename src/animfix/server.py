@@ -38,6 +38,10 @@ def _call(function: str, **params):
 def cascadeur_status() -> dict:
     """Check that Cascadeur and its script server are up; returns scene name, frames, fps."""
     health = _client.health()
+    if health is None and subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower().count(
+        "cascadeur.exe"
+    ):
+        return {"connected": False, "busy": True, "hint": "Cascadeur is running but busy; try again in a few seconds."}
     if health is None:
         return {
             "connected": False,
@@ -58,8 +62,27 @@ def cascadeur_launch(scene_path: str | None = None, wait_seconds: int = 90) -> d
     home = config.cascadeur_home()
     if home is None:
         raise RuntimeError("Cascadeur not found; set ANIMFIX_CASCADEUR_HOME")
+    # A crashed Cascadeur can linger and keep the port: start the new one on the next free port.
+    import socket
+    from urllib.parse import urlparse
+
+    port = urlparse(_client.url).port or 8765
+    for candidate in range(port, port + 10):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue  # taken, possibly by a dead Cascadeur
+            port = candidate
+            break
+    _client.url = f"http://127.0.0.1:{port}"
     args = [str(home / "cascadeur.exe")] + ([scene_path] if scene_path else [])
-    subprocess.Popen(args, cwd=str(home), creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    subprocess.Popen(
+        args,
+        cwd=str(home),
+        env={**os.environ, "ANIMFIX_CASCADEUR_PORT": str(port)},
+        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+    )
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         time.sleep(2)
@@ -323,9 +346,33 @@ def cascadeur_action(action: str) -> dict:
 
 
 @mcp.tool()
-def cascadeur_undo() -> dict:
-    """Undo the last change in Cascadeur."""
-    return _call("call_action", action="Scene.Undo")
+def cascadeur_undo(steps: int = 1) -> dict:
+    """Undo the last `steps` edits in Cascadeur.
+
+    Cascadeur also records frame changes and selections as undo steps; those are skipped, so one
+    step here is one real edit. Returns the names of the undone commands. After a timeline edit
+    that changed the clip length use cascadeur_timeline(op='restore') instead.
+    """
+    import re
+
+    trivial = ("change frame", "select", "set current frame", "animfix: key boundaries")
+    undone: list[str] = []
+    real = 0
+    for _ in range(max(1, steps) * 8):
+        if real >= max(1, steps):
+            break
+        before = len(log_tail(400, contains="'Undo' of command"))
+        _call("call_action", action="Scene.Undo")
+        time.sleep(0.4)
+        rows = log_tail(400, contains="'Undo' of command")
+        if len(rows) <= before and (not rows or (undone and rows[-1].endswith(f"'{undone[-1]}'"))):
+            break  # nothing left to undo
+        match = re.search(r"'Undo' of command '(.*)'", rows[-1]) if rows else None
+        name = match.group(1) if match else "?"
+        undone.append(name)
+        if not any(word in name.lower() for word in trivial):
+            real += 1
+    return {"undone": undone, "edits_undone": real}
 
 
 # ---------------------------------------------------------------------------
@@ -334,12 +381,13 @@ def cascadeur_undo() -> dict:
 
 
 @mcp.tool()
-def cascadeur_fbx_import(path: str, mode: str = "scene") -> dict:
+def cascadeur_fbx_import(path: str, mode: str = "scene", new_scene: bool = False) -> dict:
     """Import FBX. mode: scene | model | animation | animation_to_selected_objects | animation_to_selected_frames.
+    new_scene=True imports into a fresh scene tab instead of merging into the open scene.
 
     Loader errors are only logged: check cascadeur_log and cascadeur_scene_info afterwards.
     """
-    return _call("fbx_import", path=path, mode=mode)
+    return _call("fbx_import", path=path, mode=mode, new_scene=new_scene)
 
 
 @mcp.tool()
@@ -563,6 +611,231 @@ def locomotion_set(sources: list[str]) -> dict:
     cycle length, which foot lands first and at what phase, sliding, loop seam. Notes say when
     clips of one blend space are out of phase."""
     return _guard_engine(pipeline.locomotion_set, sources)
+
+
+# ---------------------------------------------------------------------------
+# Timeline, poses, previews, batching
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def cascadeur_timeline(
+    op: str,
+    frame: int | None = None,
+    count: int | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    new_length: int | None = None,
+    shift: int | None = None,
+) -> dict:
+    """Edit the timeline of the open clip. Keys keep their poses and settings; in-betweens are
+    re-interpolated by Cascadeur. Works on all tracks at once.
+
+    op: insert (frame, count: add frames before `frame`) | delete (start, end) |
+    retime (start, end, new_length: stretch or squeeze the range to new_length frames) |
+    shift_cycle (shift: frame `shift` becomes frame 0 of an in-place loop) |
+    restore (bring back the timeline as it was before the last of these edits).
+    Undo these with op='restore', not cascadeur_undo. Each takes 10-20 s.
+    """
+    calls = {
+        "insert": ("timeline_insert", {"frame": frame, "count": count or 1}),
+        "delete": ("timeline_delete", {"start": start, "end": end}),
+        "retime": ("timeline_retime", {"start": start, "end": end, "new_length": new_length}),
+        "shift_cycle": ("cycle_shift", {"shift": shift}),
+        "restore": ("timeline_restore", {}),
+    }
+    if op not in calls:
+        raise RuntimeError(f"op must be one of {', '.join(calls)}")
+    function, params = calls[op]
+    missing = [name for name, value in params.items() if value is None]
+    if missing:
+        raise RuntimeError(f"{op} needs: {', '.join(missing)}")
+    return _call(function, **params)
+
+
+@mcp.tool()
+def cascadeur_pose(
+    op: str,
+    frame: int | None = None,
+    to_frames: list[int] | None = None,
+    end: int | None = None,
+    tracks: list[str] | None = None,
+) -> dict:
+    """Copy or mirror poses. op: copy (pose of `frame` -> each of to_frames, keyed there) |
+    mirror (swap left and right on `frame`, or on the interval frame..end). tracks limits it to
+    some tracks (names from cascadeur_controllers); default is the whole character."""
+    if frame is None:
+        raise RuntimeError("frame is required")
+    if op == "copy":
+        if not to_frames:
+            raise RuntimeError("copy needs to_frames")
+        return _call("copy_pose", source_frame=frame, target_frames=to_frames, tracks=tracks)
+    if op == "mirror":
+        return _call("mirror", start=frame, end=end, tracks=tracks)
+    raise RuntimeError("op must be copy or mirror")
+
+
+@mcp.tool()
+def cascadeur_preview(
+    label: str,
+    start: int | None = None,
+    end: int | None = None,
+    max_frames: int = 12,
+    view: str = "three_quarter",
+    focus: list[str] | None = None,
+    follow: bool = False,
+    compare_with: str | None = None,
+) -> dict:
+    """Render the open clip to a contact sheet (and an mp4) under ~/animfix-work/previews/<label>.
+
+    About 5 s per frame; frames are spread evenly over start..end. The rig controllers are
+    hidden. follow=True re-aims the camera on every frame (travelling clips). Typical use: make
+    a preview named 'before', edit, make 'after' with compare_with='before' to also get a
+    side-by-side video and a two-row sheet. Returns file paths, not pictures: show them to the
+    user or look at the sheet only when numbers are not enough.
+    """
+
+    def work():
+        out = pipeline.preview_render(
+            _client, label, start=start, end=end, step=1, view=view, focus=focus, follow=follow, max_frames=max_frames
+        )
+        if compare_with:
+            out["compare"] = pipeline.preview_compare(compare_with, label)
+        return out
+
+    return _guard_engine(work)
+
+
+@mcp.tool()
+def cascadeur_rig(template: str | None = None) -> dict:
+    """Build a Cascadeur rig on an imported FBX skeleton (an import has joints only, and the
+    editing tools work through rig controllers). Uses a Quick Rigging template: guessed from the
+    bone names (Mixamo, UE4, UE5), or pass one of the names it lists (Metahuman, Quadruped,
+    Daz3d_..., CC3_char, ...). Takes about 30 s. Save the scene afterwards before exporting.
+    """
+    return _guard_engine(pipeline.auto_rig, _client, template)
+
+
+@mcp.tool()
+def cascadeur_batch(steps: list[dict]) -> list:
+    """Run several Cascadeur operations in one round trip (every separate call waits 3-5 s for
+    Cascadeur to become idle). steps: [{"call": name, "args": {...}}, ...] with the runtime
+    names: set_frame, select, keys_set, move_points, rotate_points, set_interpolation,
+    copy_pose, mirror, travel, loop_close, call_action, sample, controllers, status.
+    Stops at the first failing step and says which one."""
+    return _call("batch", steps=steps)
+
+
+# ---------------------------------------------------------------------------
+# Unreal: one-call round trips and cinematics
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def unreal_fetch(project: str, asset: str, open_in_cascadeur: bool = True) -> dict:
+    """Bring one Unreal AnimSequence to work on: export it to FBX, check it, and (by default)
+    import it into Cascadeur as a new scene. Returns the reference FBX path, the skeleton path
+    (needed for unreal_send) and the list of problems found."""
+
+    def work():
+        item = unreal.export_animations(project, [asset])["items"][0]
+        if not item.get("exported"):
+            raise ValueError(f"Export failed: {item}")
+        report = pipeline.clip_check(item["file"], _client)
+        out = {
+            "reference_fbx": item["file"],
+            "skeleton": item["skeleton"],
+            "frames": report["timing"]["frames"],
+            "mode": report["root"].get("mode"),
+            "issues": [f"{i['severity']}: {i['message'][:140]}" for i in report["issues"]][:10],
+        }
+        if open_in_cascadeur:
+            out["cascadeur"] = _client.call("fbx_import", path=item["file"], mode="scene", new_scene=True)
+        return out
+
+    return _guard_engine(work)
+
+
+@mcp.tool()
+def unreal_send(
+    project: str,
+    reference_fbx: str,
+    skeleton: str,
+    destination_path: str,
+    destination_name: str,
+    overwrite: bool = False,
+    force: bool = False,
+) -> dict:
+    """Send the clip open in Cascadeur back to Unreal: export FBX, compare it with the reference
+    export (a broken skeleton, scale or units stops here unless force=True), then import it on
+    the skeleton. Use a new destination_name first; overwrite=True replaces an asset. The
+    project must be closed in the editor."""
+
+    def work():
+        out_path = str(config.work_dir() / "exports" / f"{destination_name}.fbx")
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        _client.call("fbx_export", path=out_path, mode="all", up_axis="Y", binary=True)
+        if not _client.wait_for_file(out_path, timeout=30):
+            raise ValueError("Cascadeur did not write the FBX")
+        verdict = pipeline.fbx_compare(reference_fbx, out_path)
+        summary = {
+            "fbx": out_path,
+            "verdict": verdict["verdict"],
+            "issues": [f"{i['severity']}: {i['message'][:140]}" for i in verdict["issues"]][:10],
+        }
+        extra = any("extra bone" in i["message"] for i in verdict["issues"])
+        if (verdict["verdict"] == "broken" or extra) and not force:
+            summary["imported"] = False
+            summary["note"] = (
+                "Not imported: fix the issues (extra bones usually mean another character is in the "
+                "scene) or pass force=True"
+            )
+            return summary
+        summary.update(
+            unreal.import_animation(project, out_path, skeleton, destination_path, destination_name, overwrite)
+        )
+        return summary
+
+    return _guard_engine(work)
+
+
+@mcp.tool()
+def unreal_meshes(project: str, skeleton: str | None = None) -> dict:
+    """Skeletal meshes of an Unreal project, optionally only those on a skeleton (name part)."""
+    return _guard_engine(unreal.skeletal_meshes, project, skeleton)
+
+
+@mcp.tool()
+def unreal_sequence(
+    project: str,
+    destination_path: str,
+    destination_name: str,
+    actors: list[dict],
+    camera: list[dict] | None = None,
+    fps: int = 30,
+    length: int | None = None,
+    overwrite: bool = False,
+) -> dict:
+    """Create a Level Sequence for a cinematic shot (project closed in the editor).
+
+    actors: [{"name", "mesh": skeletal mesh path, "animations": [AnimSequence paths, played back
+    to back], "start": frame, "transform": [{"frame", "location": [x, y, z], "rotation": [roll,
+    pitch, yaw]}]}]. camera: keys in the same form for one CineCamera with a camera cut over the
+    whole shot. Units are Unreal's (cm, degrees). Open the sequence in the editor to check
+    framing; this tool does not render it.
+    """
+    return _guard_engine(
+        unreal.create_sequence,
+        project,
+        destination_path,
+        destination_name,
+        actors,
+        camera,
+        fps,
+        length,
+        None,
+        overwrite,
+    )
 
 
 def main() -> None:

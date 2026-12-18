@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 
+from . import config
 from .analysis import clip as clip_mod
 from .analysis import compare, fbx_header
 from .blender import runner
@@ -446,3 +448,214 @@ def locomotion_set(sources: list[str], client: CascadeurClient | None = None) ->
             "shift the cycles so it lands at the same phase (or set sync markers in the engine)"
         )
     return {"clips": rows, "notes": notes}
+
+
+# ---------------------------------------------------------------------------
+# Rig
+# ---------------------------------------------------------------------------
+
+
+def _wait_idle(client: CascadeurClient, seconds: float = 90.0) -> None:
+    import time
+
+    deadline = time.monotonic() + seconds
+    time.sleep(2.0)
+    while time.monotonic() < deadline:
+        if client.health() is not None:
+            return
+        time.sleep(3.0)
+    raise ValueError("Cascadeur stopped answering (busy, a dialog, or it crashed): check its window")
+
+
+def auto_rig(client: CascadeurClient, template: str | None = None) -> dict:
+    """Build Cascadeur's rig on an imported skeleton from a Quick Rigging template, so the
+    controller-based tools work on it. The template is guessed from bone names when omitted."""
+    home = config.cascadeur_home()
+    folder = str(home / "resources" / "autorig_templates") if home else ""
+    info = client.call("rig_info", folder=folder)
+    if info["has_rig"]:
+        return {"has_rig": True, "note": "The scene already has a rig"}
+    name = template or info["suggested_template"]
+    if not name:
+        raise ValueError(
+            f"Could not tell the skeleton type from bone names; pass template, one of: {info['templates']}"
+        )
+    if name not in info["templates"]:
+        raise ValueError(f"No template {name!r}; available: {info['templates']}")
+    path = os.path.join(folder, name + ".qrigcasc")
+    warnings: list[str] = []
+    for step in ("on", "create", "off"):
+        response = client.call("rig_step", step=step, template_path=path)
+        warnings += (
+            [m for m in (response.get("messages") or []) if "Warning" in m] if isinstance(response, dict) else []
+        )
+        _wait_idle(client)
+    after = client.call("rig_info", folder=folder)
+    if not after["has_rig"]:
+        raise ValueError(f"Template {name} did not produce a rig: bone names probably do not match it")
+    tracks = list(client.call("controllers").get("tracks", {}))
+    return {"has_rig": True, "template": name, "tracks": tracks, "frames": client.call("status")["frames"]}
+
+
+# ---------------------------------------------------------------------------
+# Previews: frame sequences, contact sheets and before/after videos
+# ---------------------------------------------------------------------------
+
+
+def _ffmpeg() -> str | None:
+    import shutil
+
+    return os.environ.get("ANIMFIX_FFMPEG") or shutil.which("ffmpeg")
+
+
+def _run_ffmpeg(args: list[str]) -> None:
+    import subprocess
+
+    proc = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", *args], capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        raise ValueError(f"ffmpeg failed: {proc.stderr.strip()[-400:]}")
+
+
+def preview_render(
+    client: CascadeurClient,
+    label: str,
+    start: int | None = None,
+    end: int | None = None,
+    step: int = 2,
+    view: str = "three_quarter",
+    focus: list[str] | None = None,
+    width: int = 640,
+    height: int = 480,
+    follow: bool = False,
+    clean: bool = True,
+    max_frames: int = 12,
+) -> dict:
+    """Render frames of the open clip to ~/animfix-work/previews/<label>/ and build a contact
+    sheet (and an mp4 when ffmpeg is installed). The camera is framed once on the middle frame,
+    or re-framed on every frame with follow=True (travelling clips)."""
+    import re
+    import shutil
+
+    status = client.call("status")
+    total = int(status["frames"])
+    first = 0 if start is None else max(0, int(start))
+    last = total - 1 if end is None else min(total - 1, int(end))
+    step = max(1, int(step))
+    while (last - first) // step + 1 > max(2, int(max_frames)):
+        step += 1
+    frames = list(range(first, last + 1, step))
+    folder = config.work_dir() / "previews" / re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    begin = client.call(
+        "render_begin",
+        frame=(first + last) // 2,
+        view=view,
+        focus=focus,
+        margin=1.3,
+        aspect=width / height,
+        clean=clean,
+    )
+    try:
+        for index, frame in enumerate(frames):
+            path = str(folder / f"f_{index:04d}.png")
+            client.call(
+                "render_step",
+                path=path,
+                frame=frame,
+                width=width,
+                height=height,
+                follow={"view": view, "focus": focus} if follow else None,
+            )
+            if not client.wait_for_file(path, timeout=60):
+                raise ValueError(f"Render of frame {frame} did not finish; is Cascadeur's window minimized?")
+    finally:
+        client.call("render_end", mode=begin.get("mode") if clean else None)
+    out = {"label": label, "folder": str(folder), "frames": frames, "step": step}
+    fps = float(status.get("fps") or 30.0) / step
+    (folder / "info.json").write_text(json.dumps({"frames": frames, "fps": fps, "size": [width, height]}))
+    if _ffmpeg():
+        columns = min(8, len(frames))
+        rows = -(-len(frames) // columns)
+        pattern = str(folder / "f_%04d.png")
+        sheet = str(folder / "sheet.jpg")
+        _run_ffmpeg(["-i", pattern, "-vf", f"scale=320:-1,tile={columns}x{rows}", "-frames:v", "1", "-q:v", "4", sheet])
+        video = str(folder / "clip.mp4")
+        _run_ffmpeg(
+            [
+                "-framerate",
+                f"{fps:.3f}",
+                "-i",
+                pattern,
+                "-pix_fmt",
+                "yuv420p",
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                video,
+            ]
+        )
+        out.update({"sheet": sheet, "video": video})
+    else:
+        out["note"] = "ffmpeg not found: frames only (set ANIMFIX_FFMPEG or install ffmpeg for sheets and video)"
+    return out
+
+
+def preview_compare(before: str, after: str) -> dict:
+    """Side-by-side video and a two-row contact sheet of two previews made with preview_render
+    (same frame range and view). Left / top is `before`."""
+    if not _ffmpeg():
+        raise ValueError("ffmpeg not found (set ANIMFIX_FFMPEG or install ffmpeg)")
+    base = config.work_dir() / "previews"
+    a, b = base / before, base / after
+    for folder in (a, b):
+        if not (folder / "info.json").exists():
+            raise ValueError(f"No preview named {folder.name}: run cascadeur_preview first")
+    info_a, info_b = json.loads((a / "info.json").read_text()), json.loads((b / "info.json").read_text())
+    count = min(len(info_a["frames"]), len(info_b["frames"]))
+    fps = info_a["fps"]
+    video = str(base / f"{before}_vs_{after}.mp4")
+    inputs = [
+        "-framerate",
+        f"{fps:.3f}",
+        "-i",
+        str(a / "f_%04d.png"),
+        "-framerate",
+        f"{fps:.3f}",
+        "-i",
+        str(b / "f_%04d.png"),
+    ]
+    _run_ffmpeg(
+        [
+            *inputs,
+            "-filter_complex",
+            "[0:v][1:v]hstack=inputs=2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-pix_fmt",
+            "yuv420p",
+            video,
+        ]
+    )
+    columns = min(8, count)
+    every = max(1, -(-count // columns))
+    sheet = str(base / f"{before}_vs_{after}.jpg")
+    pick = f"select='not(mod(n\\,{every}))',scale=240:-1,tile={columns}x1"
+    _run_ffmpeg(
+        [
+            *inputs,
+            "-filter_complex",
+            f"[0:v]{pick}[top];[1:v]{pick}[bottom];[top][bottom]vstack=inputs=2",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "4",
+            sheet,
+        ]
+    )
+    out = {
+        "video": video,
+        "sheet": sheet,
+        "frames_compared": count,
+        "sheet_frames": info_a["frames"][::every][:columns],
+    }
+    if info_a["frames"] != info_b["frames"]:
+        out["warning"] = "The two previews cover different frames"
+    return out

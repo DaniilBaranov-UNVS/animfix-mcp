@@ -18,7 +18,9 @@ def _start():
     import scripts.mcp.script_server.server as script_server
 
     if not script_server.is_running():
-        script_server.start(None)
+        import os
+
+        script_server.start(None, port=int(os.environ.get("ANIMFIX_CASCADEUR_PORT", "8765")))
 
 
 def run():

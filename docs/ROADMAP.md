@@ -45,12 +45,20 @@ editing the clip itself in Cascadeur or Blender.
 - Locomotion: in place <-> travelling conversion, foot cleaning for in-place cycles, loop seam
   closing, comparison of a locomotion set (speed, cycle length, foot phase).
 
+## Done (0.7)
+
+- Timeline edits with an exact restore, pose copy and mirror, cycle phase shift.
+- Before/after previews (contact sheet, mp4).
+- Rig from Quick Rigging templates for imported FBX.
+- One-call Unreal round trip and Level Sequence creation.
+- Batching, smarter undo, launch on a free port when a dead Cascadeur holds the default one.
+
 ## Next, by priority
 
-1. **Root bone.** Drive the root joint from the pelvis for exported root motion (the travel
-   conversion moves the rig; the root joint still needs a constraint or baking), remove drift.
-2. **Cycle phase shift.** Rotate a cycle in time so every clip of a set lands the same foot at
-   the same phase; match cycle lengths.
+1. **Root bone on the ground.** The travel conversion carries the root joint (checked in an
+   exported FBX), but on some rigs the root sits at hip height; project it to the floor.
+2. **Wrappers for AutoPosing, AutoPhysics and AI inbetweening** with checks, and a Unity
+   Timeline builder.
 3. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
    cycles with Cascadeur (pose blocking, AutoPosing, AutoPhysics); extend clip edges.
 4. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,

@@ -43,6 +43,11 @@ class CascadeurClient:
         try:
             with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
+        except (TimeoutError, ConnectionError) as error:
+            raise CascadeurError(
+                f"Cascadeur did not answer in time ({type(error).__name__}): it is busy (import, export, a long "
+                "edit) or showing a dialog. Wait a few seconds and try again."
+            ) from error
         except urllib.error.URLError as error:
             raise CascadeurError(
                 f"Cascadeur script server is not reachable at {self.url} ({error.reason}). "

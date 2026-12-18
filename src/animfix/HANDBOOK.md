@@ -51,6 +51,23 @@ How to change a pose safely (verified).
    pops appeared. `cascadeur_undo` reverts one edit (each tool call is one undo step).
 8. Save a copy (`cascadeur_save` with a new path) before a long series of edits.
 
+## timeline
+`cascadeur_timeline` and `cascadeur_pose` (verified on the Dracorex walk sample).
+- insert / delete / retime move the keys of all tracks; key poses stay exact, in-betweens are
+  re-interpolated by Cascadeur (expect 1-3 cm of change near the edit, more on fast parts such
+  as a tail tip). The frames at the borders of the edit are keyed first so their poses survive.
+- Deleting frames from the middle of a fast motion makes a jump: that is the edit, not a bug.
+  Check with clip_check (pops) and soften with a retime or a few more deleted frames.
+- shift_cycle rotates an in-place loop in time (frame N becomes frame 0). Use it after
+  `locomotion_set` shows that clips land the left foot at different phases.
+- Undo with op='restore', which rewrites the saved keys exactly. Cascadeur's own undo loses the
+  last frame after a change of clip length, and it counts every frame change as an undo step.
+- The data size reported by Cascadeur can be longer than the clip (it covers the visible
+  timeline range); the tools use the keyed length.
+- `cascadeur_pose(op='copy')` copies the whole pose of one frame to others and keys it;
+  `op='mirror'` swaps left and right on a frame or an interval (mirror plane through the hips).
+- Unity multi-clip FBX: never insert or delete frames, the clip ranges in the .meta would shift.
+
 ## render
 Looking at the result.
 - `cascadeur_render(frame, view, focus)` aims the camera at the skeleton first: view is front,
@@ -116,6 +133,16 @@ Walk and run cycles for the main character (verified on the Dracorex walk sample
   phase at which the left foot lands. Blended clips must land the same foot at the same phase;
   fix by shifting the cycle start in Cascadeur or with sync markers in the engine.
 
+## import
+- `cascadeur_fbx_import(new_scene=True)` or `unreal_fetch` opens an FBX in its own scene tab.
+  It arrives as joints only. `cascadeur_rig` builds the rig from a Quick Rigging template
+  (Mixamo, UE4, UE5 are recognised by bone names; others by name) and keeps the animation.
+  Verified on a Mixamo clip exported from Unreal: tracks Pelvis, Torso, Head, Leg, Foot, Arm,
+  Hand appear and the 28 frames stay. Cascadeur warns that some local rotations changed
+  slightly after rigging; compare with the reference (`fbx_compare`) before sending back.
+- One export right after rigging hung Cascadeur in testing: save the scene first
+  (`cascadeur_save`), then export.
+
 ## engines
 Getting clips out of the game project and back (verified on real Unity and Unreal projects).
 - Start with an audit: `clips_audit(folder)` ranks the worst clips. Fast actions give warnings
@@ -131,6 +158,30 @@ Getting clips out of the game project and back (verified on real Unity and Unrea
   The project must be closed for import. Each call starts the editor headless: 10-60 s.
 - Engine units: Unreal exports cm, Z-up; Unity FBX may be in any unit. `clip_check` reports in
   cm, Z-up either way.
+
+## cinematics
+- Animate each character's clip in Cascadeur, send the clips to Unreal (`unreal_send`), then
+  `unreal_sequence` builds the shot: spawnable characters playing clips back to back, an
+  optional keyed actor transform, one CineCamera with keys and a camera cut over the shot.
+- Verified: the Level Sequence asset is created headless in UE 5.8 with two clips and a keyed
+  camera. Not verified: how the shot looks; open it in Sequencer. Focal length is not set by
+  the tool (the spawnable template does not expose the camera component in headless mode).
+- Camera keys are Unreal units: cm, rotation [roll, pitch, yaw] in degrees, X forward, Z up.
+- Unity: animation clips go through `asset_replace`; Timeline assets are not built yet.
+
+## speed
+- Cascadeur runs scripts only on idle events: every call costs 3-5 s whatever it does. Batch
+  with `cascadeur_batch`; prefer tools that do a whole job in one call.
+- A viewport capture runs after the script ends, so one call renders one frame; previews cost
+  about 5 s per frame. Keep max_frames small (8-12) and use `focus` instead of more frames.
+- Numbers are cheaper than pictures: clip_check and cascadeur_sample first, a preview sheet
+  when the user must see it or numbers disagree with expectations.
+- Do not open the same scene many times in one session: each tab keeps its memory, and above
+  about 6 GB Cascadeur clears the undo history.
+- Never call RenderToFile.play_to_video_file (it crashed Cascadeur 2026.2.3) and never build a
+  rig from a template outside rig mode (also a crash); `cascadeur_rig` does the three steps.
+- If Cascadeur stops answering, cascadeur_status says busy; cascadeur_launch starts a new one
+  on the next free port when a dead one still holds 8765.
 
 ## api
 Script API patterns (for `cascadeur_python`).

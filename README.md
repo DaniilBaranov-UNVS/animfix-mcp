@@ -62,6 +62,13 @@ Check the setup:
   bones, rest pose, motion), `fbx_convert` (Blender cleanup with UE/Unity presets, verified
   against the source).
 
+- Timeline and poses: `cascadeur_timeline` (insert, delete, retime, shift a cycle, restore),
+  `cascadeur_pose` (copy, mirror), `cascadeur_batch` (many operations in one round trip).
+- Previews: `cascadeur_preview` renders a contact sheet and an mp4, and a side-by-side
+  before/after comparison (needs ffmpeg).
+- Rig: `cascadeur_rig` builds a Cascadeur rig on an imported FBX from a Quick Rigging template.
+- Unreal in one call: `unreal_fetch`, `unreal_send`, `unreal_sequence` (Level Sequence for a
+  shot), `unreal_meshes`.
 - Locomotion: `feet_fix_in_place` (foot sliding in in-place cycles), `cascadeur_travel` (in place
   <-> travelling), `cascadeur_loop_close`, `locomotion_set` (phase and speed across a set).
 - Game projects: `clips_audit` (check a whole folder and rank the worst clips; reads Unity

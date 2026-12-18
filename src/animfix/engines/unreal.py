@@ -136,3 +136,36 @@ def import_animation(
         destination_name=destination_name,
         overwrite=overwrite,
     )
+
+
+def skeletal_meshes(project: str, skeleton: str | None = None, path: str = "/Game") -> dict:
+    return run(project, "meshes", skeleton=skeleton, path=path)
+
+
+def create_sequence(
+    project: str,
+    destination_path: str,
+    destination_name: str,
+    actors: list[dict],
+    camera: list[dict] | None = None,
+    fps: int = 30,
+    length: int | None = None,
+    focal_length: float | None = None,
+    overwrite: bool = False,
+) -> dict:
+    """Level Sequence with spawnable characters playing clips back to back and one keyed camera."""
+    uproject = find_project(project)
+    if editor_has_open(uproject):
+        raise UnrealError("The project is open in Unreal Editor; close it before creating assets")
+    return run(
+        project,
+        "sequence",
+        destination_path=destination_path,
+        destination_name=destination_name,
+        actors=actors,
+        camera=camera,
+        fps=fps,
+        length=length,
+        focal_length=focal_length,
+        overwrite=overwrite,
+    )

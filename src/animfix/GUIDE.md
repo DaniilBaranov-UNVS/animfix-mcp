@@ -6,14 +6,20 @@ Rules:
 - Cascadeur units are centimetres, Y-up. Frames start at 0. Clip reports use Z-up.
 - Before writing cascadeur_python code, look the API up with cascadeur_api_search /
   cascadeur_api_class. Bundled example commands show working patterns.
-- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, locomotion, engines, api) before
+- Read cascadeur_handbook (topics: rig, keys, editing, timeline, render, selection, tools, workflows, locomotion, engines,
+  cinematics, speed, api) before
   the first edit in a session.
 - Pose edits: cascadeur_controllers -> cascadeur_move / cascadeur_rotate (controllers, not joints) ->
   cascadeur_interpolation. Custom code in cascadeur_python must use `_modify(ds, label, fn)` so
   it is one undo step. Native calls often fail silently: check cascadeur_log.
 - cascadeur_action calls menu actions on the current selection and selected interval (set
   both with cascadeur_select); they return nothing. Select, call, then measure.
-- Save a copy before risky edits (cascadeur_save with a new path); cascadeur_undo rolls back.
+- Save a copy before risky edits (cascadeur_save with a new path); cascadeur_undo rolls back
+  one real edit (it skips frame changes). Timeline edits are undone with
+  cascadeur_timeline(op='restore').
+- Every call to Cascadeur waits 3-5 s for it to become idle: put several operations into one
+  cascadeur_batch, and use the one-call tools (unreal_fetch, unreal_send, feet_fix_in_place).
+- An imported FBX has no rig: run cascadeur_rig before editing it.
 - cascadeur_render frames the character itself (view, focus) and takes 5-30 s; measure with
   clip_check and cascadeur_sample, look with the render.
 
@@ -38,3 +44,7 @@ Game projects:
 - Locomotion: feet_fix_in_place for in-place cycles (never View.FixFoot directly),
   cascadeur_travel to convert in place <-> travelling, cascadeur_loop_close for seams,
   locomotion_set to compare the phase and speed of a set of cycles.
+- Unreal in one call: unreal_fetch (export + check + open in Cascadeur), cascadeur_rig, edit,
+  unreal_send (export + compare + import). unreal_sequence builds a Level Sequence for a shot.
+- Show the result: cascadeur_preview('before'), edit, cascadeur_preview('after',
+  compare_with='before') gives a side-by-side video and a contact sheet.

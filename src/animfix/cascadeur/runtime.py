@@ -89,7 +89,9 @@ def _fps(view):
 
 
 def _frames(ds):
-    return int(ds.data_viewer().get_animation_size())
+    """Clip length. The data size can be longer (it also covers the visible timeline range)."""
+    keyed = int(ds.layers_viewer().frames_count())
+    return keyed if keyed > 1 else int(ds.data_viewer().get_animation_size())
 
 
 def _all_objects(ds):
@@ -334,13 +336,18 @@ FBX_EXPORT = {
 }
 
 
-def fbx_import(path, mode="scene"):
+def fbx_import(path, mode="scene", new_scene=False):
+    """Import an FBX into the current scene, or (new_scene) into a fresh scene tab."""
     if not os.path.isfile(path):
         raise ValueError(f"FBX file not found: {path}")
     app, view, _ = _ctx()
+    if new_scene:
+        manager = app.get_scene_manager()
+        view = manager.create_application_scene()
+        manager.set_current_scene(view)
     method = FBX_IMPORT[mode]
     getattr(_fbx_loader(app, view), method)(path.replace("\\", "/"))
-    return {"path": path, "mode": mode, "method": method}
+    return {"path": path, "mode": mode, "method": method, "new_scene": bool(new_scene)}
 
 
 def fbx_export(path, mode="all", up_axis="Y", binary=True, bake=True):
@@ -480,6 +487,96 @@ def render_image(path, width=960, height=540):
     params.width, params.height = int(width), int(height)
     app.get_tools_manager().get_tool("RenderToFile").take_image(view, params, path)
     return {"path": path, "queued": True}
+
+
+def render_begin(frame, view="three_quarter", focus=None, margin=1.22, aspect=4 / 3, clean=True):
+    """Aim the camera and (clean=True) switch the viewport to View mode, which hides the rig
+    controllers. Returns the previous mode for render_end."""
+    _, scene_view, _ds = _ctx()
+    out = frame_camera(frame=frame, focus=focus, view=view, margin=margin, aspect=aspect)
+    viewport = scene_view.active_viewport().domain_viewport()
+    out["mode"] = viewport.mode_visualizers().name
+    if clean:
+        viewport.set_mode_visualizers(csc.view.ViewportMode.View)
+    return out
+
+
+def render_step(path, frame=None, width=640, height=480, follow=None):
+    """Go to `frame` and queue a capture to `path`. The capture runs after this call returns, so
+    it shows the frame set here; two captures in one call would show the same frame."""
+    app, scene_view, ds = _ctx()
+    if frame is not None:
+        if follow:
+            frame_camera(frame=int(frame), aspect=width / float(height), **follow)
+        else:
+            ds.set_current_frame(int(frame))
+    if os.path.exists(path):
+        os.remove(path)
+    params = csc.tools.RenderParameters()
+    params.width, params.height = int(width), int(height)
+    app.get_tools_manager().get_tool("RenderToFile").take_image(scene_view, params, path)
+    return {"path": path, "frame": ds.get_current_frame()}
+
+
+def render_end(mode=None):
+    _, scene_view, _ds = _ctx()
+    if mode:
+        scene_view.active_viewport().domain_viewport().set_mode_visualizers(getattr(csc.view.ViewportMode, mode))
+    return {"mode": mode}
+
+
+# ---------------------------------------------------------------------------
+# Rig: an imported FBX is a bare skeleton; editing tools need Cascadeur's rig on it
+# ---------------------------------------------------------------------------
+
+_RIG_HINTS = [
+    (r"^mixamorig:", "Mixamo_Namespace_Template_New"),
+    (r"^(LeftUpLeg|RightUpLeg|LeftToeBase)$", "Mixamo_No_Namespace_Template_New"),
+    (r"^spine_0[45]$", "UE5"),
+    (r"^(thigh_l|calf_l|upperarm_l)$", "UE4_New"),
+    (r"^CC_Base_", "CC3_char"),
+]
+
+
+def rig_info(folder):
+    """Is there a rig, which templates exist, and which one fits the skeleton by bone names."""
+    _, _, ds = _ctx()
+    templates = sorted(f[: -len(".qrigcasc")] for f in os.listdir(folder) if f.endswith(".qrigcasc"))
+    joints = [name for _obj, name, typ in _all_objects(ds) if typ == "Joint"]
+    guess = None
+    for pattern, template in _RIG_HINTS:
+        if template in templates and any(re.search(pattern, j) for j in joints):
+            guess = template
+            break
+    return {
+        "has_rig": bool(_points(ds)),
+        "joints": len(joints),
+        "suggested_template": guess,
+        "templates": templates,
+        "folder": folder.replace("\\", "/"),
+    }
+
+
+def rig_step(step, template_path=None):
+    """One step of building a rig from a Quick Rigging template: on | create | off. Each step
+    must be its own call: Cascadeur finishes the previous one between idle events."""
+    app, view, ds = _ctx()
+    if step == "on":
+        import rig_mode.on as rm_on
+
+        rm_on.run_raw(ds, [0.0, 0.5, 0.0])
+    elif step == "create":
+        if not template_path or not os.path.isfile(template_path):
+            raise ValueError(f"Template not found: {template_path}")
+        tool = app.get_tools_manager().get_tool("RiggingToolWindowTool").editor(view)
+        tool.create_from_qrt_by_fileName(template_path.replace("\\", "/"))
+    elif step == "off":
+        import rig_mode.off as rm_off
+
+        rm_off.run(ds, True)
+    else:
+        raise ValueError("step must be on, create or off")
+    return {"step": step}
 
 
 def open_scene(path):
@@ -830,6 +927,372 @@ def loop_close(blend=4, travel_cm_per_frame=None, start=None, end=None):
         "worst_controller": worst[1],
         "seam_after_cm": round(after, 2),
         "frames_changed": [frames[0], frames[-1]],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Timeline: insert / delete frames, retime, copy and mirror poses
+# ---------------------------------------------------------------------------
+
+
+def _blend_value(a, b, t):
+    """Value between two frames: floats and float arrays are blended, the rest is stepped."""
+    try:
+        import numpy as np
+
+        if isinstance(a, float) and isinstance(b, float):
+            return a + (b - a) * t
+        if isinstance(a, np.ndarray) and a.dtype.kind == "f" and a.shape == b.shape:
+            return (a + (b - a) * t).astype(a.dtype)
+    except Exception:
+        pass
+    return a if t < 0.5 else b
+
+
+def _key_frames(ds, frames):
+    """Key every animated track at the given frames so the pose there survives a timeline edit."""
+    lv = ds.layers_viewer()
+    total = lv.frames_count()
+    frames = sorted({int(f) for f in frames if 0 <= int(f) < total})
+    layers = [lid for lid in lv.all_layer_ids() if _prop(lv.layer(lid).obj_ids)]
+    todo = [(lid, f) for lid in layers for f in frames if not lv.layer(lid).is_key(f)]
+    if not todo:
+        return 0
+
+    def apply(model, updater):
+        le = model.layers_editor()
+        for lid, f in todo:
+            le.set_fixed_interpolation_or_key_if_need(lid, f, True)
+        updater.generate_update()
+
+    _modify(ds, "animfix: key boundaries", apply)
+    return len(todo)
+
+
+def _timeline_capture(ds):
+    """Everything a timeline edit can change: keys with their settings and all animated data."""
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    count = lv.frames_count()
+    layers = []
+    for lid in lv.all_layer_ids():
+        layer = lv.layer(lid)
+        sections = {int(k): layer.find_section(k) for k in layer.key_frame_indices()}
+        data = []
+        for obj in _prop(layer.obj_ids):
+            for did in dv.get_all_data_id(obj):
+                if dv.get_data(did).mode == csc.model.DataMode.Static:
+                    continue
+                try:
+                    data.append((did, [dv.get_data_value(did, f) for f in range(count)]))
+                except Exception:
+                    continue
+        layers.append((lid, sections, data))
+    return {"count": count, "layers": layers}
+
+
+def _timeline_apply(ds, label, layout, first_changed=0, reinterpolate=True):
+    """Make the timeline match a captured or computed layout."""
+    lv = ds.layers_viewer()
+    new_count = layout["count"]
+    point_refs = {_transform_ref(ds, obj, "global_position") for obj, _name in _points(ds)} - {None}
+    current = {str(lid): sorted(lv.layer(lid).key_frame_indices()) for lid in lv.all_layer_ids()}
+
+    def structure(model, updater):
+        le = model.layers_editor()
+        for lid, sections, _data in layout["layers"]:
+            for k in current.get(str(lid), []):
+                if k != 0 and k not in sections:
+                    le.unset_section(k, lid)
+            for n in sorted(sections):
+                le.set_section(sections[n], n, lid)
+        le.normalize_sections(ds)
+        model.fit_animation_size_by_layers()
+        # A key that used to sit right before the next one has a one-frame STEP interval; once
+        # they move apart it must interpolate, or the gap holds the pose.
+        for lid, n, kind in layout.get("interpolation", []):
+
+            def keep(section, kind=kind):
+                section.interval.interpolation = kind
+
+            le.change_section(n, lid, keep)
+        updater.generate_update()
+
+    def values(model, updater):
+        de = model.data_editor()
+        limit = min(new_count, ds.data_viewer().get_animation_size())
+        for _lid, _sections, data in layout["layers"]:
+            for did, frames in data:
+                for n in range(first_changed, limit):
+                    de.set_data_value(did, n, frames[n])
+        # Sections can be placed before their data arrives; run the update on every key again
+        # so the in-betweens are computed from the final key poses.
+        if reinterpolate:
+            for n in sorted({n for _lid, sections, _data in layout["layers"] for n in sections}):
+                if n < limit:
+                    updater.run_update(point_refs, n)
+        updater.generate_update()
+
+    _modify(ds, label, structure)
+    _modify(ds, label + " (values)", values)
+
+
+def _timeline_remap(label, forward, source, new_count, unstep=None):
+    """Move keys and data along the timeline.
+
+    forward(old_key) -> new frame or None (dropped); source[n] -> old (float) frame shown at new
+    frame n. Every layer keeps its keys, interpolation and key settings. The state before the
+    edit is kept for timeline_restore (Cascadeur's own undo loses the last frame when the clip
+    length changes).
+    """
+    _, view, ds = _ctx()
+    before = _timeline_capture(ds)
+    old_count = before["count"]
+    first_changed = next((n for n in range(new_count) if n >= old_count or source[n] != n), new_count)
+    layers = []
+    for lid, sections, data in before["layers"]:
+        keys = sorted(sections)
+        moved = {}
+        for k in keys:
+            n = forward(k)
+            if n is not None and (n not in moved or k == keys[-1]):
+                moved[int(n)] = k
+        local = list(source)
+        for n, k in moved.items():
+            if n < new_count:
+                local[n] = k
+        new_data = []
+        for did, frames in data:
+            out = []
+            for n in range(new_count):
+                t = min(max(local[n], 0.0), old_count - 1.0)
+                lo = int(math.floor(t))
+                hi = min(lo + 1, old_count - 1)
+                out.append(frames[lo] if t == lo else _blend_value(frames[lo], frames[hi], t - lo))
+            new_data.append((did, out))
+        layers.append((lid, {n: sections[k] for n, k in moved.items()}, new_data))
+    fixes = []
+    if unstep is not None:
+        step = csc.layers.layer.Interpolation.STEP
+        for lid, sections, _data in before["layers"]:
+            keys = sorted(sections)
+            if unstep in sections and sections[unstep].interval.interpolation == step:
+                earlier = [k for k in keys if k < unstep and sections[k].interval.interpolation != step]
+                later = [k for k in keys if k > unstep and sections[k].interval.interpolation != step]
+                source_key = earlier[-1] if earlier else (later[0] if later else None)
+                if source_key is not None:
+                    fixes.append((lid, unstep, sections[source_key].interval.interpolation))
+    _timeline_apply(ds, label, {"count": new_count, "layers": layers, "interpolation": fixes}, first_changed)
+    csc._animfix_timeline_backup = {"scene": view.name(), "label": label, "layout": before}
+    return {
+        "frames_before": old_count,
+        "frames_after": ds.layers_viewer().frames_count(),
+        "undo": "timeline_restore (Cascadeur's own undo is not reliable after a length change)",
+    }
+
+
+def timeline_restore():
+    """Put the timeline back as it was before the last insert / delete / retime in this scene."""
+    _, view, ds = _ctx()
+    backup = getattr(csc, "_animfix_timeline_backup", None)
+    if not backup or backup["scene"] != view.name():
+        raise RuntimeError("No timeline backup for this scene")
+    _timeline_apply(ds, "animfix: restore timeline", backup["layout"], reinterpolate=False)
+    csc._animfix_timeline_backup = None
+    return {"restored": backup["label"], "frames": ds.layers_viewer().frames_count()}
+
+
+def timeline_insert(frame, count=1):
+    """Insert `count` frames before `frame`: everything from `frame` on moves later, the gap is
+    filled by the interpolation between the neighbouring keys."""
+    _, _, ds = _ctx()
+    total, frame, count = _frames(ds), int(frame), int(count)
+    if count < 1 or not 1 <= frame <= total - 1:
+        raise ValueError(f"frame must be 1..{total - 1} and count >= 1")
+    _key_frames(ds, [frame - 1, frame])
+    source = []
+    for n in range(total + count):
+        if n < frame:
+            source.append(float(n))
+        elif n < frame + count:
+            source.append(frame - 1 + (n - frame + 1) / (count + 1.0))
+        else:
+            source.append(float(n - count))
+    out = _timeline_remap(
+        "animfix: insert frames", lambda k: k if k < frame else k + count, source, total + count, unstep=frame - 1
+    )
+    out.update({"inserted": [frame, frame + count - 1]})
+    return out
+
+
+def timeline_delete(start, end):
+    """Delete frames start..end; later frames move earlier."""
+    _, _, ds = _ctx()
+    total, start, end = _frames(ds), int(start), int(end)
+    if not 0 <= start <= end < total or end - start + 1 >= total - 1:
+        raise ValueError(f"Range must be inside 0..{total - 1} and leave at least 2 frames")
+    cut = end - start + 1
+    _key_frames(ds, [start - 1, end + 1])
+
+    def forward(k):
+        if k < start:
+            return k
+        return None if k <= end else k - cut
+
+    source = [float(n if n < start else n + cut) for n in range(total - cut)]
+    out = _timeline_remap("animfix: delete frames", forward, source, total - cut)
+    out.update({"deleted": [start, end]})
+    return out
+
+
+def timeline_retime(start, end, new_length):
+    """Stretch or squeeze start..end to `new_length` frames (keys keep their order and settings);
+    later frames shift. Faster = fewer frames, slower = more."""
+    _, _, ds = _ctx()
+    total, start, end, new_length = _frames(ds), int(start), int(end), int(new_length)
+    old_length = end - start
+    if not 0 <= start < end < total or new_length < 1:
+        raise ValueError(f"Range must be inside 0..{total - 1}, new_length >= 1")
+    shift = new_length - old_length
+    _key_frames(ds, [start, end])
+
+    def forward(k):
+        if k <= start:
+            return k
+        if k >= end:
+            return k + shift
+        return start + max(1, min(new_length - 1, int(round((k - start) * new_length / float(old_length)))))
+
+    source = []
+    for n in range(total + shift):
+        if n <= start:
+            source.append(float(n))
+        elif n >= start + new_length:
+            source.append(float(n - shift))
+        else:
+            source.append(start + (n - start) * old_length / float(new_length))
+    out = _timeline_remap("animfix: retime", forward, source, total + shift)
+    out.update({"range_before": [start, end], "range_after": [start, start + new_length]})
+    return out
+
+
+def cycle_shift(shift):
+    """Rotate an in-place loop in time: frame `shift` becomes frame 0 (the last frame keeps
+    repeating the first). Use it to make every cycle of a set start on the same foot."""
+    _, view, ds = _ctx()
+    total = _frames(ds)
+    period = total - 1
+    shift = int(shift) % period
+    if shift == 0:
+        return {"shift": 0, "note": "Nothing to do"}
+    _key_frames(ds, [shift])
+    before = _timeline_capture(ds)
+    layers = []
+    for lid, sections, data in before["layers"]:
+        moved = {}
+        for k in sorted(sections):
+            if k == period:
+                continue  # the closing key is rebuilt from the new first frame
+            moved[(k - shift) % period] = sections[k]
+        if shift in sections:
+            moved[period] = sections[period] if period in sections else sections[shift]
+        new_data = [(did, [frames[(n + shift) % period] for n in range(total)]) for did, frames in data]
+        layers.append((lid, moved, new_data))
+    _timeline_apply(ds, "animfix: shift cycle", {"count": total, "layers": layers})
+    csc._animfix_timeline_backup = {"scene": view.name(), "label": "animfix: shift cycle", "layout": before}
+    return {"shift": shift, "frames": total, "undo": "timeline_restore"}
+
+
+def batch(steps):
+    """Run several runtime functions in one round trip: [{"call": name, "args": {...}}, ...].
+    Stops at the first error and reports which step failed."""
+    results = []
+    for index, step in enumerate(steps):
+        fn = globals().get(step.get("call", ""))
+        if fn is None or step["call"].startswith("_") or not callable(fn):
+            raise ValueError(f"Step {index}: unknown function {step.get('call')!r}")
+        try:
+            results.append(fn(**(step.get("args") or {})))
+        except Exception as error:
+            raise RuntimeError(f"Step {index} ({step['call']}) failed after {index} step(s): {error}") from error
+    return results
+
+
+def _layers_for(ds, tracks):
+    lv = ds.layers_viewer()
+    if not tracks:
+        return [lid for lid in lv.all_layer_ids() if _prop(lv.layer(lid).obj_ids)]
+    out = []
+    for name in tracks:
+        lid = _layer_by_name(lv, name)
+        if lid is None:
+            raise ValueError(f"No track named {name!r}")
+        out.append(lid)
+    return out
+
+
+def copy_pose(source_frame, target_frames, tracks=None):
+    """Copy the pose of `source_frame` to each target frame and key it there (whole character,
+    or only the named tracks)."""
+    _, _, ds = _ctx()
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    total, source_frame = _frames(ds), int(source_frame)
+    targets = [int(f) for f in ([target_frames] if isinstance(target_frames, (int, float)) else target_frames)]
+    if any(not 0 <= f < total for f in [*targets, source_frame]):
+        raise ValueError(f"Frames must be inside 0..{total - 1}")
+    layers = _layers_for(ds, tracks)
+    data = []
+    for lid in layers:
+        for obj in _prop(lv.layer(lid).obj_ids):
+            for did in dv.get_all_data_id(obj):
+                if dv.get_data(did).mode != csc.model.DataMode.Static:
+                    try:
+                        data.append((did, dv.get_data_value(did, source_frame)))
+                    except Exception:
+                        pass
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        for frame in targets:
+            for lid in layers:
+                le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+            for did, value in data:
+                de.set_data_value(did, frame, value)
+        updater.generate_update()
+
+    _modify(ds, "animfix: copy pose", apply)
+    return {"from": source_frame, "to": targets, "tracks": len(layers), "values": len(data)}
+
+
+def mirror(start=None, end=None, tracks=None):
+    """Mirror the pose left <-> right on one frame, or the whole interval start..end, with
+    Cascadeur's Mirror tool (uses the mirror plane of the rig)."""
+    app, view, ds = _ctx()
+    lv = ds.layers_viewer()
+    first = ds.get_current_frame() if start is None else int(start)
+    last = first if end is None else int(end)
+    layers = _layers_for(ds, tracks)
+    ids = set()
+    for lid in layers:
+        ids.update(_prop(lv.layer(lid).obj_ids))
+    if last > first:  # the interval mirror works on the selected interval
+        select(objects=[], tracks=[lv.layer(lid).header.name for lid in layers], start=first, end=last)
+    ds.set_current_frame(first)
+    core = app.get_tools_manager().get_tool("MirrorTool").editor(view).core()
+    # The tool's default plane is not always the character's: build it from the hips.
+    joints = _joint_positions(ds, first)
+    _forward, side = _facing(joints)
+    hips = [p for n, p in joints.items() if re.search(r"thigh|upleg|hip", n, re.I)]
+    centre = [sum(p[i] for p in hips) / len(hips) for i in range(3)] if hips else [0.0, 0.0, 0.0]
+    core.set_plane(csc.math.Plane([float(v) for v in side], [float(v) for v in centre]))
+    if first == last:
+        core.mirror_frame(ids)
+    else:
+        core.mirror_interval(ids)
+    return {
+        "frames": [first, last],
+        "tracks": len(layers),
+        "objects": len(ids),
+        "plane_normal": [round(v, 2) for v in side],
     }
 
 
