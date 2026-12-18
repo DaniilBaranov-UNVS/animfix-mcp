@@ -26,18 +26,23 @@ editing the clip itself in Cascadeur or Blender.
   controllers with keys (eased or per frame), interpolation and IK/FK/GR per interval.
 - Handbook for the agent: rig model, keys, safe editing rules, built-in tools, recipes, API.
 
+## Done (0.4)
+
+- Render with the camera aimed at the character (views relative to the hips, zoom on joints).
+- Rotation of controllers around a joint, with a floor mode that picks the smallest rotation
+  per frame and reports snaps and joint drift.
+
 ## Next, by priority
 
-1. **Render that frames the character** (camera on the rig, wait for the frame to update).
-2. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,
+1. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,
    remove drift.
-3. **Loops and phase.** Fix loop seams, start every locomotion cycle on the same foot, match
+2. **Loops and phase.** Fix loop seams, start every locomotion cycle on the same foot, match
    length and speed across a locomotion set.
-4. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
+3. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
    cycles with Cascadeur (pose blocking, AutoPosing, AutoPhysics); extend clip edges.
-5. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,
+4. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,
    in batch over a folder.
-6. **Transition clips.** Build a transition between the end pose of one clip and the start pose
+5. **Transition clips.** Build a transition between the end pose of one clip and the start pose
    of another.
 
 ## Out of scope here (engine side)

@@ -6,16 +6,16 @@ Rules:
 - Cascadeur units are centimetres, Y-up. Frames start at 0. Clip reports use Z-up.
 - Before writing cascadeur_python code, look the API up with cascadeur_api_search /
   cascadeur_api_class. Bundled example commands show working patterns.
-- Read cascadeur_handbook (topics: rig, keys, editing, selection, tools, workflows, api) before
+- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, api) before
   the first edit in a session.
-- Pose edits: cascadeur_controllers -> cascadeur_move (controllers, not joints) ->
+- Pose edits: cascadeur_controllers -> cascadeur_move / cascadeur_rotate (controllers, not joints) ->
   cascadeur_interpolation. Custom code in cascadeur_python must use `_modify(ds, label, fn)` so
   it is one undo step. Native calls often fail silently: check cascadeur_log.
 - cascadeur_action calls menu actions on the current selection and selected interval (set
   both with cascadeur_select); they return nothing. Select, call, then measure.
 - Save a copy before risky edits (cascadeur_save with a new path); cascadeur_undo rolls back.
-- cascadeur_render is slow (10-40 s) and the camera may not frame the character; prefer
-  numbers from clip_check and cascadeur_sample.
+- cascadeur_render frames the character itself (view, focus) and takes 5-30 s; measure with
+  clip_check and cascadeur_sample, look with the render.
 
 Measure, fix, measure:
 1. clip_check on the clip (source='cascadeur' or an FBX path). Read `issues` first.

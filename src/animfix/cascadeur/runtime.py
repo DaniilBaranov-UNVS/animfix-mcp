@@ -360,11 +360,120 @@ def fbx_export(path, mode="all", up_axis="Y", binary=True, bake=True):
     return {"path": path, "mode": mode, "method": method, "exists": os.path.exists(path)}
 
 
-def render_image(path, width=960, height=540, frame=None):
-    """Queue a render of the viewport. The file appears asynchronously."""
-    app, view, ds = _ctx()
+_VIEWS = {
+    # (forward, side, up) weights of the camera direction from the character
+    "front": (1.0, 0.0, 0.15),
+    "back": (-1.0, 0.0, 0.15),
+    "left": (0.0, 1.0, 0.15),
+    "right": (0.0, -1.0, 0.15),
+    "three_quarter": (0.75, 0.6, 0.3),
+    "top": (0.05, 0.0, 1.0),
+}
+
+
+def _joint_positions(ds, frame, names=None):
+    dv = ds.data_viewer()
+    wanted = set(names) if names else None
+    out = {}
+    for obj, name, typ in _all_objects(ds):
+        if typ != "Joint" or (wanted is not None and name not in wanted):
+            continue
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is not None:
+            out[name] = _vec(_read(dv, ref, frame))
+    return out
+
+
+def _facing(points):
+    """Character forward and side axes (Y-up) from the hips; world +Z/+X when unknown."""
+    left = next((p for n, p in points.items() if re.search(r"(thigh|upleg|hip).*_l$|^l_.*(thigh|hip)", n, re.I)), None)
+    right = next((p for n, p in points.items() if re.search(r"(thigh|upleg|hip).*_r$|^r_.*(thigh|hip)", n, re.I)), None)
+    if left and right:
+        side = [left[0] - right[0], 0.0, left[2] - right[2]]
+        length = math.hypot(side[0], side[2])
+        if length > 1e-3:
+            side = [side[0] / length, 0.0, side[2] / length]
+            forward = [-side[2], 0.0, side[0]]  # side x up; checked on a render of the Backflip sample
+            return forward, side
+    return [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]
+
+
+def frame_camera(frame=None, focus=None, view="three_quarter", margin=1.22, aspect=4 / 3, clear_selection=True):
+    """Aim the active viewport camera at the character (or the focus joints) at a frame.
+
+    The distance is fitted to the joints projected on the screen, so the body fills the frame.
+    The selection is cleared so gizmos and trajectories do not cover the character.
+    """
+    import numpy as np
+
+    app, view_scene, ds = _ctx()
+    if view not in _VIEWS:
+        raise ValueError(f"view must be one of {sorted(_VIEWS)}")
     if frame is not None:
         ds.set_current_frame(int(frame))
+    frame = ds.get_current_frame()
+    every = _joint_positions(ds, frame)
+    if not every:
+        raise RuntimeError("No joints to frame")
+    points = every
+    if focus:
+        wanted = set()
+        for ident in focus:
+            rx = re.compile(ident, re.IGNORECASE)
+            wanted.update(n for n in every if n == ident or rx.search(n))
+        points = {n: every[n] for n in wanted}
+        if not points:
+            raise ValueError(f"No joints match {focus}")
+    lo = [min(p[i] for p in points.values()) for i in range(3)]
+    hi = [max(p[i] for p in points.values()) for i in range(3)]
+    center = [(x + y) / 2 for x, y in zip(lo, hi, strict=False)]
+    forward, side = _facing(every)
+    wf, ws, wu = _VIEWS[view]
+    d = [wf * forward[i] + ws * side[i] for i in range(3)]
+    d[1] += wu
+    n = math.sqrt(sum(v * v for v in d))
+    d = [v / n for v in d]
+    # Screen basis: right = up x d, up' = d x right.
+    up = [0.0, 1.0, 0.0] if abs(d[1]) < 0.95 else [0.0, 0.0, 1.0]
+    right = [up[1] * d[2] - up[2] * d[1], up[2] * d[0] - up[0] * d[2], up[0] * d[1] - up[1] * d[0]]
+    rn = math.sqrt(sum(v * v for v in right))
+    right = [v / rn for v in right]
+    up2 = [d[1] * right[2] - d[2] * right[1], d[2] * right[0] - d[0] * right[2], d[0] * right[1] - d[1] * right[0]]
+    rel = [[p[i] - center[i] for i in range(3)] for p in points.values()]
+    half_w = 15.0 + max(abs(sum(r[i] * right[i] for i in range(3))) for r in rel)  # + mesh thickness around the bones
+    half_h = 15.0 + max(abs(sum(r[i] * up2[i] for i in range(3))) for r in rel)
+    depth = max(sum(r[i] * d[i] for i in range(3)) for r in rel)  # nearest point to the camera
+    try:
+        fov = float(app.get_setting_manager().get_float_value("VIEWPORT/FOV")) or 30.0
+    except Exception:
+        fov = 30.0
+    tan_v = math.tan(math.radians(fov) / 2)
+    distance = margin * max(half_h / tan_v, half_w / (tan_v * aspect)) + max(depth, 0.0)
+    position = [center[i] + d[i] * distance for i in range(3)]
+    viewport = view_scene.active_viewport().domain_viewport()
+    cam = viewport.camera_struct()
+    cam.target = np.array(center, dtype=np.float32).reshape(3, 1)
+    cam.position = np.array(position, dtype=np.float32).reshape(3, 1)
+    cam.type = csc.view.CameraType.PERSPECTIVE
+    viewport.set_camera_struct(cam)
+    if clear_selection:
+
+        def unselect(_model, _update, _scene, session):
+            session.take_selector().select(set(), csc.model.ObjectId.null())
+
+        ds.modify_with_session("animfix: clear selection for render", unselect)
+    return {
+        "frame": frame,
+        "view": view,
+        "target": [round(v, 1) for v in center],
+        "distance_cm": round(distance, 1),
+        "joints_framed": len(points),
+    }
+
+
+def render_image(path, width=960, height=540):
+    """Queue a render of the active viewport. The file appears asynchronously."""
+    app, view, _ds = _ctx()
     if os.path.exists(path):
         os.remove(path)
     params = csc.tools.RenderParameters()
@@ -609,6 +718,233 @@ def move_points(targets, frames=None, offset=None, position=None, falloff=0, per
         ]
         moved[name] = round(max(deltas), 2)
     return {"frames": sorted(weights), "controllers": moved}
+
+
+def _rotate(vec, axis, angle):
+    """Rodrigues rotation of vec around a unit axis by angle (radians)."""
+    c, s = math.cos(angle), math.sin(angle)
+    kx, ky, kz = axis
+    dot = kx * vec[0] + ky * vec[1] + kz * vec[2]
+    cross = [ky * vec[2] - kz * vec[1], kz * vec[0] - kx * vec[2], kx * vec[1] - ky * vec[0]]
+    return [vec[i] * c + cross[i] * s + axis[i] * dot * (1 - c) for i in range(3)]
+
+
+def _axis(ds, frame, axis, every=None):
+    if isinstance(axis, str):
+        if axis in ("side", "forward"):
+            forward, side = _facing(every if every is not None else _joint_positions(ds, frame))
+            vec = side if axis == "side" else forward
+        else:
+            vec = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "up": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}.get(axis)
+            if vec is None:
+                raise ValueError("axis must be x|y|z|up|side|forward or a vector")
+    else:
+        vec = [float(v) for v in axis]
+    n = math.sqrt(sum(v * v for v in vec))
+    if n < 1e-6:
+        raise ValueError("axis has zero length")
+    return [v / n for v in vec]
+
+
+def _pivot_ref(ds, pivot):
+    obj, _, _ = _resolve(ds, pivot, ("Joint", "Point"))
+    ref = _transform_ref(ds, obj, "global_position")
+    if ref is None:
+        raise ValueError(f"{pivot} has no global_position")
+    return obj, ref
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def rotate_points(
+    targets,
+    pivot,
+    axis="bend",
+    frames=None,
+    angle_deg=None,
+    per_frame=None,
+    falloff=0,
+    above_floor=None,
+    clearance=1.0,
+    hold=None,
+):
+    """Rotate controllers around a pivot (joint or point) and key them. Distances to the pivot
+    stay the same, so bone lengths survive (unlike moving a foot straight up).
+
+    axis: bend (default: the joint's bending plane, through the pivot's parent joint, the pivot and
+    the targets; the way a knee or elbow folds), x|y|z|up, side|forward (from the hips), or a vector.
+    angle_deg + frames (eased over `falloff` frames), or per_frame {frame: degrees}.
+    above_floor: floor height (Y, cm); then angle_deg is the largest allowed angle and each frame
+    gets the smallest angle in that direction that lifts all targets `clearance` cm above it.
+    Without angle_deg both directions up to 150 degrees are tried and the smaller fix wins.
+    hold: tracks/points keyed unchanged on the same frames (e.g. the knee stays where it is).
+    """
+    import numpy as np
+
+    _, _, ds = _ctx()
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    points = _targets(ds, targets)
+    held = _targets(ds, hold) if hold else {}
+    total = _frames(ds)
+    if per_frame is not None:
+        angles = {int(f): float(a) for f, a in per_frame.items()}
+    elif above_floor is not None and frames:
+        angles = {int(f): 0.0 for f in frames}  # solved per frame below
+    else:
+        if angle_deg is None or not frames:
+            raise ValueError("Pass per_frame, or angle_deg with frames, or above_floor with frames")
+        angles = {f: w * float(angle_deg) for f, w in _ramp(frames, int(falloff)).items()}
+    angles = {f: a for f, a in angles.items() if 0 <= f < total}
+    pivot_obj, pivot_ref = _pivot_ref(ds, pivot)
+    refs = {}
+    for name, obj in {**points, **held}.items():
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is None:
+            raise ValueError(f"{name} has no global_position")
+        refs[name] = ref
+    layers = {}
+    for obj in list(points.values()) + list(held.values()):
+        lid = _track_of(lv, obj)
+        if lid is not None:
+            layers[str(lid)] = lid
+    before = {n: {f: _vec(_read(dv, r, f)) for f in angles} for n, r in refs.items()}
+    pivots = {f: _vec(_read(dv, pivot_ref, f)) for f in angles}
+    if axis == "bend":
+        parent = _parent_name(ds, pivot_obj)
+        if parent is None:
+            raise ValueError(f"{pivot} has no parent joint; pass an explicit axis")
+        _, parent_ref = _pivot_ref(ds, parent)
+        axes = {}
+        for f in angles:
+            p0 = pivots[f]
+            up_dir = [a - b for a, b in zip(_vec(_read(dv, parent_ref, f)), p0, strict=False)]
+            centroid = [sum(before[n][f][i] for n in points) / len(points) for i in range(3)]
+            down_dir = [centroid[i] - p0[i] for i in range(3)]
+            normal = _cross(up_dir, down_dir)
+            if math.sqrt(sum(v * v for v in normal)) < 1e-3:  # straight limb: fall back to the hips
+                normal = _axis(ds, f, "side")
+            axes[f] = _axis(ds, f, normal)
+        previous = None
+        for f in sorted(axes):  # keep the axis pointing the same way from frame to frame
+            if previous is not None and sum(a * b for a, b in zip(axes[f], previous, strict=False)) < 0:
+                axes[f] = [-v for v in axes[f]]
+            previous = axes[f]
+    else:
+        axes = {f: _axis(ds, f, axis) for f in angles}
+
+    def place(frame, angle):
+        p0, k = pivots[frame], axes[frame]
+        out = {}
+        for name in points:
+            rel = [before[name][frame][i] - p0[i] for i in range(3)]
+            rot = _rotate(rel, k, math.radians(angle))
+            out[name] = [p0[i] + rot[i] for i in range(3)]
+        return out
+
+    failed, worst_jump = [], (0.0, None)
+    if above_floor is not None:
+        wanted = float(above_floor) + float(clearance)
+
+        def need(frame):
+            # A pivot lying on the floor (a knee on the ground) cannot lift its limb above itself.
+            return min(wanted, max(float(above_floor), pivots[frame][1] - 0.5))
+
+        def lowest(frame, angle):
+            return min(p[1] for p in place(frame, angle).values()) - need(frame)
+
+        def smallest(frame, limit):
+            """Smallest |angle| towards `limit` that clears the floor, or None."""
+            steps = 60
+            for k in range(1, steps + 1):  # coarse scan: the height is not monotonic in the angle
+                if lowest(frame, limit * k / steps) >= 0:
+                    lo, hi = limit * (k - 1) / steps, limit * k / steps
+                    for _ in range(25):
+                        mid = (lo + hi) / 2
+                        lo, hi = (lo, mid) if lowest(frame, mid) >= 0 else (mid, hi)
+                    return hi
+            return None
+
+        limits = [float(angle_deg)] if angle_deg is not None else [150.0, -150.0]
+        options = {}
+        for frame in sorted(angles):
+            if lowest(frame, 0.0) >= 0:
+                options[frame] = [0.0]
+                continue
+            found = [x for x in (smallest(frame, lim) for lim in limits) if x is not None]
+            if not found:
+                failed.append(frame)
+                found = [0.0]
+            options[frame] = found
+
+        def direction(frame, angle):
+            new = place(frame, angle)
+            c = [sum(p[i] for p in new.values()) / len(new) - pivots[frame][i] for i in range(3)]
+            n = math.sqrt(sum(v * v for v in c)) or 1.0
+            return [v / n for v in c]
+
+        def turn(u, v):
+            return math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(u, v, strict=False))))))
+
+        # Pick one solution per frame so the limb moves as little as possible between frames
+        # (frames outside the range keep their pose, so the ends count too).
+        order = sorted(options)
+        start_dir = direction(order[0], 0.0)
+        end_dir = direction(order[-1], 0.0)
+        paths = {a: (turn(start_dir, direction(order[0], a)), [a]) for a in options[order[0]]}
+        for prev, frame in zip(order, order[1:], strict=False):
+            nxt = {}
+            for a in options[frame]:
+                d = direction(frame, a)
+                nxt[a] = min(
+                    ((cost + turn(direction(prev, pa), d), path + [a]) for pa, (cost, path) in paths.items()),
+                    key=lambda item: item[0],
+                )
+            paths = nxt
+        _, chosen = min(
+            ((cost + turn(direction(order[-1], a), end_dir), path) for a, (cost, path) in paths.items()),
+            key=lambda item: item[0],
+        )
+        angles = dict(zip(order, chosen, strict=False))
+        jumps = []
+        seq = [(order[0] - 1, None)] + [(f, angles[f]) for f in order] + [(order[-1] + 1, None)]
+        for (f0, a0), (f1, a1) in zip(seq, seq[1:], strict=False):
+            u = start_dir if a0 is None else direction(f0, a0)
+            v = end_dir if a1 is None else direction(f1, a1)
+            jumps.append((turn(u, v), f1))
+        worst_jump = max(jumps)
+        angles = {f: a for f, a in angles.items() if abs(a) > 1e-3}
+        if not angles:
+            return {"frames": [], "note": "Targets are already above the floor"}
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        for frame in sorted(angles):
+            for lid in layers.values():
+                le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+        for frame, angle in sorted(angles.items()):
+            new = place(frame, angle)
+            for name in held:
+                new[name] = before[name][frame]
+            for name, pos in new.items():
+                de.set_data_value(refs[name], frame, np.array(pos, dtype=np.float32).reshape(3, 1))
+            updater.run_update(set(refs.values()), frame)
+        updater.generate_update()
+
+    _modify(ds, "animfix: rotate controllers", apply)
+    dv = ds.data_viewer()
+    lowest_after = {f: round(min(_vec(_read(dv, refs[n], f))[1] for n in points), 2) for f in angles}
+    pivot_drift = max(math.dist(_vec(_read(dv, pivot_ref, f)), pivots[f]) for f in angles)
+    return {
+        "angles_deg": {f: round(a, 2) for f, a in sorted(angles.items())},
+        "not_fixed": failed,
+        "largest_turn_between_frames": {"deg": round(worst_jump[0], 1), "at_frame": worst_jump[1]}
+        if above_floor is not None
+        else None,
+        "lowest_target_y": lowest_after,
+        "pivot_moved_cm": round(pivot_drift, 2),
+    }
 
 
 _INTERP = {

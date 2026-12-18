@@ -46,9 +46,11 @@ Check the setup:
 - Connection: `cascadeur_status`, `cascadeur_launch`, `cascadeur_log`
 - Generic: `cascadeur_python`, `cascadeur_api_search`, `cascadeur_api_class`
 - Inspect: `cascadeur_scene_info`, `cascadeur_find_objects`, `cascadeur_sample`,
-  `cascadeur_tracks`, `cascadeur_render`
+  `cascadeur_tracks`, `cascadeur_render` (camera aimed at the character, front/side/3-4 views,
+  zoom on joints)
 - Edit: `cascadeur_controllers`, `cascadeur_select`, `cascadeur_move` (move rig controllers
-  with keys, eased or per frame), `cascadeur_interpolation` (interpolation and IK/FK/GR),
+  with keys, eased or per frame), `cascadeur_rotate` (swing a limb around a joint, e.g. lift a
+  foot out of the floor without stretching the shin), `cascadeur_interpolation` (interpolation and IK/FK/GR),
   `cascadeur_set_frame`, `cascadeur_keys`, `cascadeur_actions`, `cascadeur_action`,
   `cascadeur_undo`
 - Knowledge: `cascadeur_handbook` (rig model, keys, safe editing, built-in tools, recipes, API)

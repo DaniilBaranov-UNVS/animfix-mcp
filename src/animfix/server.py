@@ -148,14 +148,26 @@ def cascadeur_tracks(pattern: str | None = None, limit: int = 200) -> list:
 
 
 @mcp.tool()
-def cascadeur_render(frame: int | None = None, width: int = 960, height: int = 540) -> Image:
-    """Render the viewport (optionally at a frame) and return the picture.
+def cascadeur_render(
+    frame: int | None = None,
+    view: str = "three_quarter",
+    focus: list[str] | None = None,
+    width: int = 960,
+    height: int = 720,
+) -> Image:
+    """Render the character at a frame and return the picture.
 
-    Cascadeur's window must not be minimized.
+    The camera is aimed at the skeleton first. view: front | back | left | right |
+    three_quarter | top (relative to the character's facing). focus: joint names or regexes to
+    zoom on (e.g. ['_l$'] for the left side, ['calf_l', 'foot_l', 'toe_l']). Clears the selection.
+    Takes 5-30 s; Cascadeur's window must not be minimized.
     """
-    path = str(config.work_dir() / "renders" / f"frame_{frame if frame is not None else 'current'}.png")
+    framing = _call("frame_camera", frame=frame, focus=focus, view=view, aspect=width / height)
+    time.sleep(1.0)  # let the viewport draw the new frame and camera before capturing
+    name = f"frame_{framing['frame']}_{view}{'_focus' if focus else ''}.png"
+    path = str(config.work_dir() / "renders" / name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _call("render_image", path=path, width=width, height=height, frame=frame)
+    _call("render_image", path=path, width=width, height=height)
     if not _client.wait_for_file(path, timeout=60):
         raise RuntimeError("Render did not finish; is Cascadeur's window minimized?")
     return Image(path=path)
@@ -222,6 +234,42 @@ def cascadeur_move(
         falloff=falloff,
         per_frame=per_frame,
         position=position,
+    )
+
+
+@mcp.tool()
+def cascadeur_rotate(
+    targets: list[str],
+    pivot: str,
+    frames: list[int] | None = None,
+    axis: str | list[float] = "bend",
+    angle_deg: float | None = None,
+    falloff: int = 0,
+    per_frame: dict[str, float] | None = None,
+    above_floor: float | None = None,
+    hold: list[str] | None = None,
+) -> dict:
+    """Rotate rig controllers around a joint (e.g. a foot around the knee) and key them.
+    Distances to the pivot stay the same, so bones keep their length. One undo step.
+
+    axis: 'bend' (the joint's own folding plane, from its parent joint, the joint and the
+    targets), x|y|z|up, side|forward (from the hips), or a vector. Give angle_deg + frames
+    (eased over falloff), per_frame {frame: degrees}, or above_floor (floor height, Y cm): each
+    frame then gets the smallest rotation that lifts the targets above the floor, chosen so the
+    limb moves least between frames. hold: points keyed unchanged (e.g. the knee point).
+    Check pivot_moved_cm and largest_turn_between_frames in the result, then clip_check.
+    """
+    return _call(
+        "rotate_points",
+        targets=targets,
+        pivot=pivot,
+        axis=axis,
+        frames=frames,
+        angle_deg=angle_deg,
+        falloff=falloff,
+        per_frame=per_frame,
+        above_floor=above_floor,
+        hold=hold,
     )
 
 

@@ -34,14 +34,31 @@ How to change a pose safely (verified).
    `[0, 10, 0]` is 10 cm up.
 3. Keep bone lengths in mind. A foot moved straight up gets closer to the knee, so the solver
    moves the knee instead (the knee can flip in one frame and `clip_check` reports a pop).
-   Move a limb along an arc around its parent joint, or move the parent part too.
-4. Moving only the end part (Foot_L) keeps the pelvis in place. Moving the leg points too
+   Use `cascadeur_rotate` to swing a limb around its joint instead: targets = the end part plus
+   the orientation point of the bone that turns (Foot_L + calf_AdditionalPoint_l), pivot = the
+   joint (calf_l), hold = the joint's own point (calf_MainPoint_l). Verified on the Backflip
+   landing: the foot came out of the floor and the knee moved 0.8 cm.
+4. Read the rotate result: `pivot_moved_cm` above a few cm means the pose broke a joint limit
+   (the solver moved the joint); `largest_turn_between_frames` above ~30 deg is a visible snap.
+   If a limb has to pass under the floor between two poses (shin swings from behind the knee to
+   in front of it while the knee is on the ground), no rotation fixes it: lift the knee or the
+   pelvis on those frames, or re-key the pose.
+5. Moving only the end part (Foot_L) keeps the pelvis in place. Moving the leg points too
    (Leg_L) pulls the pelvis.
-5. Spread a change: `falloff` eases an offset over extra frames on both sides; `per_frame` gives
+6. Spread a change: `falloff` eases an offset over extra frames on both sides; `per_frame` gives
    each frame its own vector (e.g. a lift computed from penetration depth).
-6. Measure again with the same window. Keep the edit only if the target issue is gone and no new
+7. Measure again with the same window. Keep the edit only if the target issue is gone and no new
    pops appeared. `cascadeur_undo` reverts one edit (each tool call is one undo step).
-7. Save a copy (`cascadeur_save` with a new path) before a long series of edits.
+8. Save a copy (`cascadeur_save` with a new path) before a long series of edits.
+
+## render
+Looking at the result.
+- `cascadeur_render(frame, view, focus)` aims the camera at the skeleton first: view is front,
+  back, left, right, three_quarter or top relative to the character's hips; focus zooms on
+  joints (names or regexes, e.g. ['calf_l', 'foot_l', 'toe_l']). The selection is cleared so
+  gizmos do not cover the body.
+- 5-30 s per picture. Use it to confirm what the numbers say (a foot in the floor, a twisted
+  knee), not to measure.
 
 ## selection
 Menu actions work on the selected objects and the selected timeline interval.
@@ -70,8 +87,9 @@ Recipes; measure with `clip_check` after each step.
 - Foot sliding in a cycle: in-place clips use `feet.treadmill_speed_cm_s` as the game speed, or
   play_rate_for_target. If the feet still slide against the treadmill, select the clip and run
   Fulcrum Motion Cleaning, then make the contact sections clamped.
-- Foot through the floor: lift Foot_L/Foot_R per frame by the penetration depth with an ease
-  over 2-4 frames; check knees for pops; rotate the shin around the knee if the knee flips.
+- Foot through the floor: `cascadeur_rotate` with above_floor=0 (foot around the knee, see
+  editing); for a standing foot that is just too low, `cascadeur_move` per_frame with an ease.
+  Check knees for pops afterwards.
 - Loop seam: compare the first and last frame (`clip_check` loop), copy the first pose to the
   last frame or create a cycle on the interval.
 - Jitter on fixed (mocap) tracks: unbake, or set the noisy interval to bezier/clamped between a
