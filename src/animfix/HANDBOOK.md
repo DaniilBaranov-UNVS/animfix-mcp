@@ -99,6 +99,23 @@ Recipes; measure with `clip_check` after each step.
 - Export: `cascadeur_fbx_export`, then `fbx_compare` with the engine's original FBX, then
   `fbx_convert` if the engine needs the Blender cleanup.
 
+## locomotion
+Walk and run cycles for the main character (verified on the Dracorex walk sample).
+- In place vs travelling: games mostly use in-place cycles and move the capsule in code; root
+  motion clips carry the travel in the root bone. `clip_check` tells which one a clip is.
+- `cascadeur_travel('add')` makes an in-place clip travel at its treadmill speed (or at
+  speed_cm_s); `cascadeur_travel('remove')` takes the travel out again. All controllers slide
+  linearly in time, poses do not change.
+- Foot sliding in an in-place cycle: `feet_fix_in_place` (travel, Fulcrum Motion Cleaning,
+  travel back). On the sample: 9.4 / 6.2 cm -> 3.7 / 2.3 cm. Never run View.FixFoot directly on
+  an in-place clip: it pins feet in the world and the slide gets worse (6 -> 23 cm).
+- If the game speed is fixed, pass speed_cm_s: the feet are cleaned for exactly that speed.
+- The cleaning re-times feet near the clip ends, so a seam can appear: `cascadeur_loop_close`
+  eases the last frames into the first pose (3.2 cm -> 0 on the sample).
+- A set of cycles (walk, jog, run, strafes): `locomotion_set` lists speed, cycle length and the
+  phase at which the left foot lands. Blended clips must land the same foot at the same phase;
+  fix by shifting the cycle start in Cascadeur or with sync markers in the engine.
+
 ## engines
 Getting clips out of the game project and back (verified on real Unity and Unreal projects).
 - Start with an audit: `clips_audit(folder)` ranks the worst clips. Fast actions give warnings

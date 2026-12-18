@@ -720,6 +720,119 @@ def move_points(targets, frames=None, offset=None, position=None, falloff=0, per
     return {"frames": sorted(weights), "controllers": moved}
 
 
+def travel(cm_per_frame, direction="add", start=None, end=None):
+    """Slide the whole character along the ground linearly in time (all Point controllers).
+
+    cm_per_frame: [x, y] on the ground in clip_check axes (Z-up), as `feet.travel_cm_per_frame`.
+    add turns an in-place clip into a travelling one; remove does the opposite.
+    """
+    import numpy as np
+
+    _, _, ds = _ctx()
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    sign = {"add": 1.0, "remove": -1.0}.get(direction)
+    if sign is None:
+        raise ValueError("direction must be add or remove")
+    # clip_check (x, y, z-up) -> Cascadeur (x, y-up, z): X = x, Z = -y
+    step = (sign * float(cm_per_frame[0]), 0.0, -sign * float(cm_per_frame[1]))
+    first = 0 if start is None else int(start)
+    last = _frames(ds) - 1 if end is None else int(end)
+    refs, layers = {}, {}
+    for obj, name in _points(ds):
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is None:
+            continue
+        refs[name] = ref
+        lid = _track_of(lv, obj)
+        if lid is not None:
+            layers[str(lid)] = lid
+    if not refs:
+        raise RuntimeError("No Point controllers in the scene")
+    frames = list(range(first, last + 1))
+    before = {n: [_vec(_read(dv, r, f)) for f in frames] for n, r in refs.items()}
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        for frame in frames:
+            for lid in layers.values():
+                le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+        for i, frame in enumerate(frames):
+            k = frame - first
+            for name, ref in refs.items():
+                old = before[name][i]
+                new = [old[0] + step[0] * k, old[1], old[2] + step[2] * k]
+                de.set_data_value(ref, frame, np.array(new, dtype=np.float32).reshape(3, 1))
+            updater.run_update(set(refs.values()), frame)
+        updater.generate_update()
+
+    _modify(ds, f"animfix: {direction} travel", apply)
+    total = math.hypot(step[0], step[2]) * (last - first)
+    return {"direction": direction, "frames": [first, last], "controllers": len(refs), "distance_cm": round(total, 1)}
+
+
+def loop_close(blend=4, travel_cm_per_frame=None, start=None, end=None):
+    """Make the last frame of [start, end] repeat the first one (plus travel for a travelling
+    clip), spreading the difference over the last `blend` frames. For cycles whose last frame
+    duplicates the first."""
+    import numpy as np
+
+    _, _, ds = _ctx()
+    lv, dv = ds.layers_viewer(), ds.data_viewer()
+    first = 0 if start is None else int(start)
+    last = _frames(ds) - 1 if end is None else int(end)
+    blend = max(1, min(int(blend), last - first))
+    tv = travel_cm_per_frame or [0.0, 0.0]
+    shift = (float(tv[0]) * (last - first), 0.0, -float(tv[1]) * (last - first))
+    refs, layers = {}, {}
+    for obj, name in _points(ds):
+        ref = _transform_ref(ds, obj, "global_position")
+        if ref is None:
+            continue
+        refs[name] = ref
+        lid = _track_of(lv, obj)
+        if lid is not None:
+            layers[str(lid)] = lid
+    frames = list(range(last - blend + 1, last + 1))
+    plan, worst = {}, (0.0, None)
+    for name, ref in refs.items():
+        a, b = _vec(_read(dv, ref, first)), _vec(_read(dv, ref, last))
+        delta = [a[i] + shift[i] - b[i] for i in range(3)]
+        gap = math.sqrt(sum(v * v for v in delta))
+        worst = max(worst, (gap, name))
+        rows = {}
+        for k, frame in enumerate(frames, start=1):
+            w = 0.5 - 0.5 * math.cos(math.pi * k / blend)
+            old = _vec(_read(dv, ref, frame))
+            rows[frame] = [old[i] + w * delta[i] for i in range(3)]
+        plan[name] = rows
+    if worst[0] < 0.05:
+        return {"seam_before_cm": round(worst[0], 3), "note": "The loop is already closed"}
+
+    def apply(model, updater):
+        le, de = model.layers_editor(), model.data_editor()
+        for frame in frames:
+            for lid in layers.values():
+                le.set_fixed_interpolation_or_key_if_need(lid, frame, True)
+        for frame in frames:
+            for name, ref in refs.items():
+                de.set_data_value(ref, frame, np.array(plan[name][frame], dtype=np.float32).reshape(3, 1))
+            updater.run_update(set(refs.values()), frame)
+        updater.generate_update()
+
+    _modify(ds, "animfix: close loop", apply)
+    dv = ds.data_viewer()
+    after = 0.0
+    for ref in refs.values():
+        a, b = _vec(_read(dv, ref, first)), _vec(_read(dv, ref, last))
+        after = max(after, math.sqrt(sum((a[i] + shift[i] - b[i]) ** 2 for i in range(3))))
+    return {
+        "seam_before_cm": round(worst[0], 2),
+        "worst_controller": worst[1],
+        "seam_after_cm": round(after, 2),
+        "frames_changed": [frames[0], frames[-1]],
+    }
+
+
 def _rotate(vec, axis, angle):
     """Rodrigues rotation of vec around a unit axis by angle (radians)."""
     c, s = math.cos(angle), math.sin(angle)

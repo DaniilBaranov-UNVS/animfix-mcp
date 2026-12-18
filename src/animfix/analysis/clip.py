@@ -172,6 +172,7 @@ def check_root(clip, roles):
         out[role] = {
             "joint": name,
             "net_horizontal_cm": _r(_hdist(p[0], p[-1])),
+            "net_vector_cm": [_r(p[-1][0] - p[0][0]), _r(p[-1][1] - p[0][1])],
             "path_cm": _r(path),
             "avg_speed_cm_s": _r(_hdist(p[0], p[-1]) / duration),
             "height_range_cm": _r(max(v[2] for v in p) - min(v[2] for v in p)),
@@ -347,6 +348,7 @@ def check_feet(
             "planted_height_cm": _r(planted),
             "lowest_cm": _r(min(z)),
             "spans": rows[:8],
+            "contact_starts": [frames[st] for st, _, _ in spans][:8],
         }
         if dips:
             entry["dip_frames"] = dips
@@ -389,6 +391,8 @@ def check_feet(
         steps = [math.hypot(*v) * fps for v in span_velocities]
         spread = (max(steps) - min(steps)) / speed if speed > 1 else 0.0
         out["treadmill_speed_cm_s"] = _r(speed)
+        # The character travels opposite to the belt; per frame, Z-up (x, y).
+        out["travel_cm_per_frame"] = [_r(-belt[0], 4), _r(-belt[1], 4)]
         out["step_speed_spread"] = _r(spread)
         out["engine_speed_hint"] = (
             f"Move the character at about {speed:.0f} cm/s (UE MaxWalkSpeed) / {speed / 100:.2f} m/s (Unity) "

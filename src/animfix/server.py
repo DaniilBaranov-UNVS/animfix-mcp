@@ -511,5 +511,59 @@ def unreal_import(
     )
 
 
+# ---------------------------------------------------------------------------
+# Locomotion
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def cascadeur_travel(
+    direction: str = "add",
+    cm_per_frame: list[float] | None = None,
+    speed_cm_s: float | None = None,
+) -> dict:
+    """Convert between an in-place clip and a travelling one by sliding the whole character
+    linearly in time. direction: add (in place -> travelling) | remove (travelling -> in place).
+
+    Without cm_per_frame the vector is measured: for add, from the feet (the treadmill speed, or
+    speed_cm_s if the game speed is fixed); for remove, from the net travel of the clip.
+    cm_per_frame is [x, y] on the ground in clip_check axes. One undo step.
+    """
+    return _guard_engine(pipeline.travel, _client, direction, cm_per_frame, speed_cm_s)
+
+
+@mcp.tool()
+def feet_fix_in_place(speed_cm_s: float | None = None, keep_keys: bool = False) -> dict:
+    """Remove foot sliding from an in-place walk/run cycle open in Cascadeur.
+
+    Cascadeur's Fulcrum Motion Cleaning pins feet in the world and makes in-place cycles worse,
+    so this makes the clip travel at its treadmill speed (or speed_cm_s, the speed the game
+    moves the character), runs the cleaning and puts the clip back in place. Returns foot slide
+    before and after. Three undo steps. Check the loop seam afterwards.
+    """
+    return _guard_engine(pipeline.feet_fix_in_place, _client, speed_cm_s, keep_keys)
+
+
+@mcp.tool()
+def cascadeur_loop_close(
+    blend: int = 4,
+    travel_cm_per_frame: list[float] | None = None,
+    start: int | None = None,
+    end: int | None = None,
+) -> dict:
+    """Close a loop seam: the last frame is made to repeat the first one, the difference is
+    eased in over the last `blend` frames. For a travelling cycle pass travel_cm_per_frame
+    (from clip_check feet.travel_cm_per_frame). One undo step."""
+    return _call("loop_close", blend=blend, travel_cm_per_frame=travel_cm_per_frame, start=start, end=end)
+
+
+@mcp.tool()
+def locomotion_set(sources: list[str]) -> dict:
+    """Compare locomotion cycles (FBX files or folders; Unity clip ranges are respected): speed,
+    cycle length, which foot lands first and at what phase, sliding, loop seam. Notes say when
+    clips of one blend space are out of phase."""
+    return _guard_engine(pipeline.locomotion_set, sources)
+
+
 def main() -> None:
     mcp.run()

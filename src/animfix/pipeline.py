@@ -304,3 +304,145 @@ def asset_replace(original: str, fixed: str, force: bool = False) -> dict:
     shutil.copy2(original, backup)
     shutil.copy2(fixed, original)
     return {"replaced": True, "asset": original, "backup": str(backup), "verification": check}
+
+
+# ---------------------------------------------------------------------------
+# Locomotion
+# ---------------------------------------------------------------------------
+
+
+def _feet_summary(report: dict) -> dict:
+    feet = report.get("feet", {})
+    return {
+        "mode": report["root"].get("mode"),
+        "slide_cm": {k: v.get("worst_slide_cm") for k, v in feet.get("joints", {}).items()},
+        "treadmill_speed_cm_s": feet.get("treadmill_speed_cm_s"),
+        "loop_seam_cm": report.get("loop", {}).get("seam_cm"),
+        "problems": [i["message"][:140] for i in report["issues"] if i["severity"] == "problem"],
+    }
+
+
+def _travel_vector(report: dict, speed_cm_s: float | None) -> list[float]:
+    vector = report.get("feet", {}).get("travel_cm_per_frame")
+    if not vector or (abs(vector[0]) + abs(vector[1])) < 1e-3:
+        raise ValueError("No treadmill motion found: the clip is not an in-place walk/run, or feet were not detected")
+    if speed_cm_s:
+        fps = report["timing"].get("fps") or 30.0
+        length = (vector[0] ** 2 + vector[1] ** 2) ** 0.5
+        scale = (float(speed_cm_s) / fps) / length
+        vector = [vector[0] * scale, vector[1] * scale]
+    return vector
+
+
+def feet_fix_in_place(client: CascadeurClient, speed_cm_s: float | None = None, keep_keys: bool = False) -> dict:
+    """Clean foot sliding of an in-place cycle with Cascadeur's Fulcrum Motion Cleaning.
+
+    The tool pins feet in the world, so the clip is first made to travel at its treadmill speed
+    (or at speed_cm_s, the game's speed), cleaned, and then put back in place.
+    """
+    import time
+
+    before = clip_check("cascadeur", client)
+    if before["root"].get("mode") != "in_place":
+        raise ValueError(f"The clip is {before['root'].get('mode')}, not in place: run View.FixFoot directly")
+    vector = _travel_vector(before, speed_cm_s)
+    steps = [client.call("travel", cm_per_frame=vector, direction="add")]
+    try:
+        tracks = list(client.call("controllers")["tracks"])
+        client.call("select", objects=[], tracks=tracks)
+        client.call("call_action", action="View.FixFoot_KeepKeyFrames" if keep_keys else "View.FixFoot")
+        time.sleep(3.0)
+        steps.append("fix_foot")
+    finally:
+        steps.append(client.call("travel", cm_per_frame=vector, direction="remove"))
+    after = clip_check("cascadeur", client, target_speed_cm_s=speed_cm_s)
+    return {
+        "travel_cm_per_frame": vector,
+        "before": _feet_summary(before),
+        "after": _feet_summary(after),
+        "undo_steps": 3,
+        "note": "Feet were re-timed near the ends: check loop_seam_cm and run cascadeur_loop_close if it grew.",
+    }
+
+
+def travel(client: CascadeurClient, direction: str, cm_per_frame: list[float] | None, speed_cm_s: float | None) -> dict:
+    if cm_per_frame is None:
+        report = clip_check("cascadeur", client)
+        if direction == "add":
+            cm_per_frame = _travel_vector(report, speed_cm_s)
+        else:
+            root = report["root"]
+            carrier = root.get("root") if root.get("mode") == "root_motion" else root.get("pelvis")
+            net = (carrier or {}).get("net_vector_cm")
+            frames = report["timing"]["frames"]
+            if not net or frames < 2:
+                raise ValueError("Cannot measure the travel of this clip; pass cm_per_frame")
+            cm_per_frame = [net[0] / (frames - 1), net[1] / (frames - 1)]
+    result = client.call("travel", cm_per_frame=cm_per_frame, direction=direction)
+    result["cm_per_frame"] = [round(v, 4) for v in cm_per_frame]
+    return result
+
+
+LEFT_RX = r"(^|[\s_.\-])l(eft)?([\s_.\-]|$)|left"
+
+
+def locomotion_set(sources: list[str], client: CascadeurClient | None = None) -> dict:
+    """Compare locomotion cycles: speed, cycle length, which foot lands first and when, loop seam.
+
+    sources: FBX files or folders (Unity multi-clip files are split by their .meta ranges).
+    Clips of one blend space should land the same foot at the same phase, or the blend stumbles.
+    """
+    import re
+
+    from .engines import unity
+
+    files = []
+    for source in sources:
+        if os.path.isdir(source):
+            for base, _dirs, names in os.walk(source):
+                files += [os.path.join(base, n) for n in sorted(names) if n.lower().endswith(ANIM_EXTENSIONS)]
+        else:
+            files.append(source)
+    rows = []
+    for path in files:
+        clip = file_clip(path)
+        parts = unity.clips(path) or [{"name": None, "first": 0, "last": len(clip["frames"]) - 1, "loop": None}]
+        for part in parts:
+            piece = slice_clip(clip, round(part["first"]), round(part["last"]))
+            if len(piece["frames"]) < 6:
+                continue
+            report = clip_mod.analyze(piece, loop=part.get("loop"))
+            feet = report.get("feet", {})
+            joints = feet.get("joints", {})
+            starts = {n: v.get("contact_starts", []) for n, v in joints.items() if v.get("contact_starts")}
+            if not starts or feet.get("airborne"):
+                continue
+            count, first_frame = len(piece["frames"]), piece["frames"][0]
+            lead = min(starts, key=lambda n: starts[n][0])
+            left = next((n for n in starts if re.search(LEFT_RX, n, re.IGNORECASE)), None)
+            root = report["root"]
+            carrier = root.get("root") if root.get("mode") == "root_motion" else root.get("pelvis")
+            speed = feet.get("treadmill_speed_cm_s") or (carrier or {}).get("avg_speed_cm_s")
+            rows.append(
+                {
+                    "clip": os.path.basename(path) + (f" | {part['name']}" if part.get("name") else ""),
+                    "mode": root.get("mode"),
+                    "frames": count,
+                    "speed_cm_s": speed,
+                    "lead_foot": lead,
+                    "left_contact_phase": round((starts[left][0] - first_frame) / (count - 1), 2) if left else None,
+                    "slide_cm": max((v.get("worst_slide_cm", 0.0) for v in joints.values()), default=0.0),
+                    "loop_seam_cm": report.get("loop", {}).get("seam_cm"),
+                }
+            )
+    notes = []
+    leads = {r["lead_foot"] for r in rows}
+    phases = [r["left_contact_phase"] for r in rows if r["left_contact_phase"] is not None]
+    if len(leads) > 1 and not phases:  # the phase of the left foot is the better signal when known
+        notes.append(f"Clips start on different feet ({', '.join(sorted(leads))}): blends between them will stumble")
+    if phases and max(phases) - min(phases) > 0.15:
+        notes.append(
+            f"Left foot lands at phase {min(phases):.2f}..{max(phases):.2f} of the cycle: "
+            "shift the cycles so it lands at the same phase (or set sync markers in the engine)"
+        )
+    return {"clips": rows, "notes": notes}

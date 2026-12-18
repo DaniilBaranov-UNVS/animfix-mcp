@@ -40,12 +40,17 @@ editing the clip itself in Cascadeur or Blender.
 - Checks tuned on a real creature pack: thresholds follow body size, flying clips are not
   checked for foot sliding, teleport pops are separated from snappy starts and stops.
 
+## Done (0.6)
+
+- Locomotion: in place <-> travelling conversion, foot cleaning for in-place cycles, loop seam
+  closing, comparison of a locomotion set (speed, cycle length, foot phase).
+
 ## Next, by priority
 
-1. **Root motion.** Extract the root from the pelvis, convert in-place to root motion and back,
-   remove drift.
-2. **Loops and phase.** Fix loop seams, start every locomotion cycle on the same foot, match
-   length and speed across a locomotion set.
+1. **Root bone.** Drive the root joint from the pelvis for exported root motion (the travel
+   conversion moves the rig; the root joint still needs a constraint or baking), remove drift.
+2. **Cycle phase shift.** Rotate a cycle in time so every clip of a set lands the same foot at
+   the same phase; match cycle lengths.
 3. **Motion matching set builder.** Make missing starts, stops, turns and pivots from existing
    cycles with Cascadeur (pose blocking, AutoPosing, AutoPhysics); extend clip edges.
 4. **Mocap cleanup pipeline.** Unbake, Mocap Cleaning (Cascadeur 2026.3), FixFoot, AutoPhysics,

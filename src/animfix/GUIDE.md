@@ -6,7 +6,7 @@ Rules:
 - Cascadeur units are centimetres, Y-up. Frames start at 0. Clip reports use Z-up.
 - Before writing cascadeur_python code, look the API up with cascadeur_api_search /
   cascadeur_api_class. Bundled example commands show working patterns.
-- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, engines, api) before
+- Read cascadeur_handbook (topics: rig, keys, editing, render, selection, tools, workflows, locomotion, engines, api) before
   the first edit in a session.
 - Pose edits: cascadeur_controllers -> cascadeur_move / cascadeur_rotate (controllers, not joints) ->
   cascadeur_interpolation. Custom code in cascadeur_python must use `_modify(ds, label, fn)` so
@@ -35,3 +35,6 @@ Game projects:
 - clips_audit(folder) finds the worst clips in a Unity Assets folder or a folder of exports.
 - Unity: fix the FBX, then asset_replace. Unreal: unreal_animations -> unreal_export -> fix ->
   unreal_import (new asset first, project closed).
+- Locomotion: feet_fix_in_place for in-place cycles (never View.FixFoot directly),
+  cascadeur_travel to convert in place <-> travelling, cascadeur_loop_close for seams,
+  locomotion_set to compare the phase and speed of a set of cycles.

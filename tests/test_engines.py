@@ -78,3 +78,17 @@ def test_airborne_feet_are_not_checked_for_sliding():
     report = clip_mod.analyze(clip)
     assert "foot_l" in report["feet"].get("airborne", [])
     assert not [i for i in report["issues"] if i["check"] == "feet" and i["severity"] == "problem"]
+
+
+def test_travel_vector_scales_to_game_speed():
+    report = {"feet": {"travel_cm_per_frame": [0.0, 5.0]}, "timing": {"fps": 30.0}}
+    assert pipeline._travel_vector(report, None) == [0.0, 5.0]
+    scaled = pipeline._travel_vector(report, 300.0)  # 300 cm/s at 30 fps = 10 cm per frame
+    assert abs(scaled[1] - 10.0) < 1e-9 and scaled[0] == 0.0
+
+
+def test_travel_vector_needs_a_treadmill():
+    import pytest
+
+    with pytest.raises(ValueError):
+        pipeline._travel_vector({"feet": {}, "timing": {"fps": 30.0}}, None)
