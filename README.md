@@ -10,12 +10,12 @@ patched inside Cascadeur except an optional autostart hook.
 
 Paste this to Claude Code, Codex or another agent that can run commands:
 
-> Install the MCP server from https://github.com/DaniilBaranov-UNVS/animfix-mcp. Follow the
-> Install section of its README, run `animfix-mcp doctor` and fix the problems it reports.
+> Install this MCP server for me. Read
+> https://raw.githubusercontent.com/DaniilBaranov-UNVS/animfix-mcp/main/INSTALL.md and follow it.
 
 ## Requirements
 
-- Windows, Cascadeur 2026.2.3 or newer (FBX export needs Indie or Pro)
+- Windows, Cascadeur 2026.2.3 (tested; 2026.3 is not tested yet). FBX export needs a paid plan
 - [git](https://git-scm.com/) and [uv](https://docs.astral.sh/uv/) (uv downloads Python itself)
 - Blender 4.2+ (optional, for FBX checks and cleanup)
 - ffmpeg (optional, for preview videos)
