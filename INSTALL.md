@@ -137,7 +137,7 @@ path from step 3:
 
 ## 6. Check
 
-With Cascadeur running:
+Wait until Cascadeur has fully loaded (up to a minute after start), then run:
 
 ```powershell
 & "$(uv tool dir --bin)\animfix-mcp.exe" doctor
@@ -154,7 +154,7 @@ read `cascadeur_handbook` before the first edit.
 | Problem | Fix |
 |---|---|
 | `Cascadeur not found` | Set `ANIMFIX_CASCADEUR_HOME` (step 1) to the folder with `cascadeur.exe` |
-| `Script server is not running` | Restart Cascadeur. If it is still off: Commands > MCP > Start script server |
+| `Script server is not running` | Cascadeur may still be loading: wait 30 seconds and run `doctor` again. Then restart Cascadeur. If it is still off: Commands > MCP > Start script server |
 | No `Commands > MCP` menu | Cascadeur is too old, update it |
 | `Blender not found` | `setx ANIMFIX_BLENDER "full path to blender.exe"` |
 | ffmpeg not found | `setx ANIMFIX_FFMPEG "full path to ffmpeg.exe"` |
