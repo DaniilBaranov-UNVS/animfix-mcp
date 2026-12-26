@@ -44,7 +44,10 @@ def install_autostart() -> None:
     path = _hook_path()
     if path.exists() and "Managed by animfix-mcp" not in path.read_text(encoding="utf-8"):
         raise SystemExit(f"{path} exists and was not written by animfix-mcp; not touching it.")
-    path.write_text(HOOK_SOURCE, encoding="utf-8")
+    try:
+        path.write_text(HOOK_SOURCE, encoding="utf-8")
+    except PermissionError:
+        raise SystemExit(f"No write access to {path.parent}. Run this in a terminal opened as administrator.") from None
     print(f"Installed autostart hook: {path}")
     print("Restart Cascadeur; the script server will start at http://127.0.0.1:8765")
 
@@ -60,14 +63,30 @@ def uninstall_autostart() -> None:
     print(f"Removed {path}")
 
 
+def _text(path) -> str | None:
+    return str(path) if path else None
+
+
 def doctor() -> None:
     client = CascadeurClient()
     health = client.health()
+    home = config.cascadeur_home()
+    hook = _hook_path() if config.cascadeur_scripts() else None
+    problems = []
+    if home is None:
+        problems.append("Cascadeur not found: set ANIMFIX_CASCADEUR_HOME to the folder with cascadeur.exe")
+    elif hook is None or not hook.exists():
+        problems.append("Autostart hook is not installed: run `animfix-mcp install-autostart`")
+    if health is None:
+        problems.append("Script server is not running: start or restart Cascadeur")
+    if config.blender_exe() is None:
+        problems.append("Blender not found (optional, needed for FBX checks): set ANIMFIX_BLENDER to blender.exe")
     report = {
-        "cascadeur_home": str(config.cascadeur_home()),
-        "cascadeur_stubs": str(config.cascadeur_stubs()),
-        "autostart_hook": str(_hook_path()) if _hook_path().exists() else None,
-        "blender": str(config.blender_exe()),
+        "problems": problems,
+        "cascadeur_home": _text(home),
+        "cascadeur_stubs": _text(config.cascadeur_stubs()),
+        "autostart_hook": _text(hook) if hook and hook.exists() else None,
+        "blender": _text(config.blender_exe()),
         "work_dir": str(config.work_dir()),
         "script_server": health,
     }

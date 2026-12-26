@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -11,12 +12,8 @@ _CASCADEUR_GUESSES = [
     r"C:\Program Files\Cascadeur",
     r"C:\Program Files (x86)\Cascadeur",
 ]
-_BLENDER_GUESSES = [
-    r"D:\Blender5.1.2\blender.exe",
-    r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe",
-    r"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe",
-    r"C:\Program Files\Blender Foundation\Blender 4.5\blender.exe",
-]
+_BLENDER_GUESSES = [r"D:\Blender5.1.2\blender.exe"]
+_BLENDER_ROOT = Path(r"C:\Program Files\Blender Foundation")
 
 
 def cascadeur_home() -> Path | None:
@@ -39,9 +36,18 @@ def cascadeur_stubs() -> Path | None:
     return path if path and path.is_dir() else None
 
 
+def _installed_blenders() -> list[str]:
+    """blender.exe of every version in the default install folder, newest first."""
+
+    def version(exe: Path) -> list[int]:
+        return [int(n) for n in re.findall(r"\d+", exe.parent.name)]
+
+    return [str(exe) for exe in sorted(_BLENDER_ROOT.glob("Blender */blender.exe"), key=version, reverse=True)]
+
+
 def blender_exe() -> Path | None:
     env = os.environ.get("ANIMFIX_BLENDER")
-    candidates = ([env] if env else []) + _BLENDER_GUESSES
+    candidates = ([env] if env else []) + _BLENDER_GUESSES + _installed_blenders()
     for candidate in candidates:
         if candidate and Path(candidate).exists():
             return Path(candidate)

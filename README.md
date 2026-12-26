@@ -6,31 +6,67 @@ Cascadeur, with Blender for cleanup, for Unreal Engine and Unity.
 It talks to the script server built into Cascadeur 2026.2+ (`127.0.0.1:8765`), so nothing is
 patched inside Cascadeur except an optional autostart hook.
 
+## Install with an AI agent
+
+Paste this to Claude Code, Codex or another agent that can run commands:
+
+> Install the MCP server from https://github.com/DaniilBaranov-UNVS/animfix-mcp. Follow the
+> Install section of its README, run `animfix-mcp doctor` and fix the problems it reports.
+
 ## Requirements
 
 - Windows, Cascadeur 2026.2.3 or newer (FBX export needs Indie or Pro)
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
-- Blender 4.2+ (optional, for FBX cleanup)
+- [git](https://git-scm.com/) and [uv](https://docs.astral.sh/uv/) (uv downloads Python itself)
+- Blender 4.2+ (optional, for FBX checks and cleanup)
+- ffmpeg (optional, for preview videos)
 
 ## Install
 
-```powershell
-git clone <repo-url> D:\Git\animfix-mcp
-cd D:\Git\animfix-mcp
-uv venv --python 3.12
-uv pip install -e ".[dev]"
-.venv\Scripts\animfix-mcp install-autostart
-claude mcp add animfix --scope user -- D:\Git\animfix-mcp\.venv\Scripts\animfix-mcp.exe
-```
+Run in PowerShell.
 
-Restart Cascadeur after `install-autostart`. Without the hook, start the server by hand:
-Commands > MCP > Start script server.
+1. Install the server:
 
-Check the setup:
+   ```powershell
+   uv tool install --python 3.12 git+https://github.com/DaniilBaranov-UNVS/animfix-mcp
+   $animfix = "$(uv tool dir --bin)\animfix-mcp.exe"
+   ```
 
-```powershell
-.venv\Scripts\animfix-mcp doctor
-```
+2. If Cascadeur is not in `C:\Program Files\Cascadeur` or `D:\Cascadeur`, set its folder and open
+   a new terminal (run the `$animfix` line again there):
+
+   ```powershell
+   setx ANIMFIX_CASCADEUR_HOME "E:\Apps\Cascadeur"
+   ```
+
+3. Add the autostart hook and restart Cascadeur. If Cascadeur is in `Program Files`, this needs a
+   terminal opened as administrator:
+
+   ```powershell
+   & $animfix install-autostart
+   ```
+
+   Without the hook, start the server by hand: Commands > MCP > Start script server.
+
+4. Register the server in your agent:
+
+   ```powershell
+   claude mcp add --scope user animfix -- $animfix    # Claude Code
+   codex mcp add animfix -- $animfix                  # Codex
+   ```
+
+   Other clients (Cursor, Claude Desktop): add a stdio server whose `command` is the full path in
+   `$animfix`, with no arguments.
+
+5. Check the setup. `problems` should be empty:
+
+   ```powershell
+   & $animfix doctor
+   ```
+
+Restart the agent and ask it to call `cascadeur_status`.
+
+To update, close the agent and run `uv tool upgrade animfix-mcp`. To remove, run
+`& $animfix uninstall-autostart`, then `uv tool uninstall animfix-mcp`.
 
 ## Configuration
 
@@ -39,6 +75,8 @@ Check the setup:
 | `ANIMFIX_CASCADEUR_HOME` | first of `D:\Cascadeur`, `C:\Program Files\Cascadeur` |
 | `ANIMFIX_CASCADEUR_URL` | `http://127.0.0.1:8765` |
 | `ANIMFIX_BLENDER` | common Blender install paths, then `blender` on PATH |
+| `ANIMFIX_UNREAL` | engine version of the project, found through the registry |
+| `ANIMFIX_FFMPEG` | `ffmpeg` on PATH |
 | `ANIMFIX_WORK_DIR` | `~/animfix-work` (exports, renders) |
 
 ## Tools
@@ -83,6 +121,16 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 `cascadeur_python` runs any Python inside Cascadeur with your user rights. The script server
 listens on loopback only, but any local process can reach it while it runs.
+
+## Development
+
+```powershell
+git clone https://github.com/DaniilBaranov-UNVS/animfix-mcp
+cd animfix-mcp
+uv venv --python 3.12
+uv pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+```
 
 ## Credits
 
